@@ -1,0 +1,346 @@
+#!/bin/bash
+# =============================================================
+#  svc —— 个人 LaunchAgent 服务速查 / 启停管理
+#
+#  用法:
+#    svc                                 交互模式(看表格 → 选序号 → 选动作)
+#    svc list                            只看状态表
+#    svc start   <序号|label>...         启动(自动清掉禁用标记)
+#    svc stop    <序号|label>...         停止(仅本次; 未禁自启的话开机会再起)
+#    svc stop-disable <序号|label>...    停止 + 禁止开机自启
+#    svc restart <序号|label>...         重启
+#    svc disable <序号|label>...         仅禁止开机自启(不停当前进程)
+#    svc enable  <序号|label>...         仅恢复开机自启(不启动)
+#    svc all <动作>                      对全部服务执行动作, 如: svc all stop
+#
+#  新服务自动检测:
+#    只要把 plist 放进 ~/Library/LaunchAgents, 下次 svc list 就会自动
+#    出现在表格末尾, 说明带 [自动] 前缀(显示程序名和工作目录)。
+#    想要更好看的说明, 把它补进下面 SERVICES 列表(同 label 即覆盖)。
+#    另外表末还会列出"手动启动、不受 launchd 管理"的本地服务(只读)。
+#
+#  说明: 这些服务都带 KeepAlive, 直接 kill 会被 launchd 拉起,
+#        本工具统一走 launchctl bootout/bootstrap, 停得掉、起得来。
+# =============================================================
+set -u
+GUI="gui/$(id -u)"
+LA_DIR="$HOME/Library/LaunchAgents"
+
+# 常用服务注册表: label|说明|端口提示(无则写 -)。新 plist 不登记也会被自动发现
+SERVICES=(
+  "online.zhaoxuping.hithink-voice-demo|同花顺语音demo(voice-commercial-showcase)|127.0.0.1:4175"
+  "com.hilive.studio|pireel AI拆条 studio(vite preview)|127.0.0.1:5173"
+  "com.cloudflared.pireel|cloudflared隧道 pireel|-"
+  "com.zhaoxuping.vanish-cloud-monitor|云服务用量监控(个人工具项目)|-"
+  "com.readest.web-prod|readest Web生产(next start)|*:3100"
+  "com.readest.dev|readest dev-web(pnpm dev-web)|*:3000"
+  "com.cloudflared.readest|cloudflared隧道 readest|-"
+  "online.zhaoxuping.readify|Readify排版工具 生产服务|-"
+  "online.zhaoxuping.readify-tunnel|Readify隧道|-"
+)
+
+if [ -t 1 ]; then
+  C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_R=$'\033[31m'; C_B=$'\033[1m'; C_0=$'\033[0m'
+else
+  C_G=''; C_Y=''; C_D=''; C_R=''; C_B=''; C_0=''
+fi
+
+# ---------- 自动发现 ~/Library/LaunchAgents 里未登记的新服务 ----------
+discover() {
+  local f label prog wd desc row l dup
+  for f in "$LA_DIR"/*.plist; do
+    [ -e "$f" ] || continue
+    label=$(basename "$f" .plist)
+    dup=0
+    for row in "${SERVICES[@]}"; do
+      l=${row%%|*}
+      [ "$l" = "$label" ] && { dup=1; break; }
+    done
+    [ "$dup" -eq 1 ] && continue
+    prog=$(plutil -extract ProgramArguments.0 raw "$f" 2>/dev/null) || prog=""
+    [ -z "$prog" ] && prog=$(plutil -extract Program raw "$f" 2>/dev/null) || true
+    case "$prog" in *Could\ not\ extract*|*"error:"*) prog="" ;; esac
+    wd=$(plutil -extract WorkingDirectory raw "$f" 2>/dev/null) || wd=""
+    case "$wd" in *Could\ not\ extract*|*"error:"*) wd="" ;; esac
+    if [ -n "$prog" ]; then
+      desc="[自动] ${prog##*/}"
+    else
+      desc="[自动]"
+    fi
+    [ -n "$wd" ] && desc="$desc @ ${wd##*/}"
+    SERVICES+=("$label|$desc|-")
+  done
+}
+discover
+N=${#SERVICES[@]}
+
+label_at() { printf '%s' "${SERVICES[$(($1 - 1))]}" | cut -d'|' -f1; }
+
+# 参数可能是序号(纯数字)也可能是 label, 统一翻译成 label
+label_index() {
+  case "$1" in
+    ''|*[!0-9]*) printf '%s' "$1" ;;
+    *) if [ "$1" -ge 1 ] && [ "$1" -le "$N" ]; then label_at "$1"; fi ;;
+  esac
+}
+
+# ---------- 一次性快照 (把每次刷新的 60+ 次子进程压成 4 次) ----------
+SNAP_DISABLED=""
+SNAP_LIST=""
+SNAP_LSOF=""
+SNAP_PS=""
+MANAGED_PIDS=""
+
+snap_refresh() {
+  SNAP_DISABLED=$(launchctl print-disabled "$GUI" 2>/dev/null || true)
+  SNAP_LIST=$(launchctl list 2>/dev/null || true)
+  SNAP_LSOF=$(lsof -nP -iTCP -sTCP:LISTEN -F pcn 2>/dev/null || true)
+  SNAP_PS=$(ps -axo pid=,ppid= 2>/dev/null || true)
+  MANAGED_PIDS=""
+}
+
+is_disabled() {
+  case "$SNAP_DISABLED" in
+    *"\"$1\" => disabled"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 输出: "running <pid>" | "loaded" | "off" (从 SNAP_LIST 直接查, 零 launchctl print 开销)
+job_status() {
+  awk -F'\t' -v lbl="$1" '
+    NR > 1 && $3 == lbl {
+      if ($1 ~ /^[0-9]+$/ && $1 != "0") print "running " $1
+      else print "loaded"
+      found = 1
+      exit
+    }
+    END { if (!found) print "off" }
+  ' <<<"$SNAP_LIST"
+}
+
+# 进程树(根 pid + 向下最多 4 层子进程), 从 SNAP_PS 计算, 零 pgrep 开销
+tree_pids() {
+  awk -v root="$1" '
+    { kids[$2] = kids[$2] " " $1 }
+    END {
+      out = root; cur = root
+      for (d = 1; d <= 4; d++) {
+        n = split(cur, arr, " "); nxt = ""
+        for (i = 1; i <= n; i++) {
+          if (arr[i] in kids) nxt = nxt kids[arr[i]]
+        }
+        gsub(/^ +| +$/, "", nxt)
+        if (nxt == "") break
+        out = out " " nxt; cur = nxt
+      }
+      print out
+    }
+  ' <<<"$SNAP_PS"
+}
+
+# 给定空格分隔的 pid 列表, 从 SNAP_LSOF 提取排序去重后的监听端口
+listen_ports_for_pids() {
+  awk -v pids=" $1 " '
+    /^p/ { pid = substr($0, 2); ok = (index(pids, " " pid " ") > 0) }
+    /^n/ && ok {
+      v = substr($0, 2)
+      if (v != "*:*") {
+        sub(/.*:/, "", v)
+        if (v != "" && !seen[v]++) ports[++cnt] = v + 0
+      }
+    }
+    END {
+      for (i = 1; i <= cnt; i++)
+        for (j = i + 1; j <= cnt; j++)
+          if (ports[i] > ports[j]) { t = ports[i]; ports[i] = ports[j]; ports[j] = t }
+      res = ""
+      for (i = 1; i <= cnt; i++) res = (i == 1 ? ports[i] : res "," ports[i])
+      printf "%s", res
+    }
+  ' <<<"$SNAP_LSOF"
+}
+
+print_table() {
+  snap_refresh
+  echo
+  printf "${C_B}%b %-3s %-4s %-15s %-42s %s${C_0}\n" "" "序" "自启" "端口" "服务 (LaunchAgent)" "说明 / 状态"
+  local i=1 row label desc port_reg st pid tree note auto dot ports_live
+  for row in "${SERVICES[@]}"; do
+    label=${row%%|*}
+    local rest=${row#*|}
+    desc=${rest%%|*}
+    port_reg=${rest#*|}
+    st=$(job_status "$label")
+    pid=""; note=""
+    case "$st" in
+      running*) pid=${st#running }; dot="${C_G}●${C_0}"
+                tree=$(tree_pids "$pid")
+                MANAGED_PIDS="$MANAGED_PIDS $tree"
+                ports_live=$(listen_ports_for_pids "$tree")
+                if [ -n "$ports_live" ]; then
+                  note="PID $pid · 端口 $ports_live"
+                  port_reg="$ports_live"
+                else
+                  note="PID $pid (无监听端口)"
+                fi ;;
+      loaded)   dot="${C_Y}●${C_0}"; note="${C_Y}已加载·未运行${C_0}" ;;
+      *)        dot="${C_D}○${C_0}"; note="${C_D}未运行${C_0}" ;;
+    esac
+    if is_disabled "$label"; then
+      auto="${C_R}no${C_0}"
+      note="$note ${C_D}(已禁自启)${C_0}"
+    else
+      auto="${C_G}yes${C_0}"
+    fi
+    printf "%b %-3s %-4b %-15s %-42s %s · %s\n" "$dot" "$i" "$auto" "$port_reg" "$label" "$desc" "$note"
+    i=$((i + 1))
+  done
+}
+
+# ---------- 手动启动、不受 launchd 管理的本地服务(只读提示) ----------
+print_manual() {
+  local all_pids pid name lname cmd ports disp found=0
+  all_pids=$(awk '/^p/{p=substr($0,2); if(!seen[p]++) print p}' <<<"$SNAP_LSOF")
+  for pid in $all_pids; do
+    case " $MANAGED_PIDS " in *" $pid "*) continue ;; esac
+    name=$(ps -o comm= -p "$pid" 2>/dev/null); [ -z "$name" ] && continue
+    # next-server / Python 等会改进程名, 统一小写后按前缀匹配
+    lname=$(basename "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')")
+    case "$lname" in
+      node|python*|pnpm|vite*|next*|uvicorn|gunicorn|flask|jupyter*|deno|bun|ruby|php|java|dotnet|workerd) ;;
+      *) continue ;;
+    esac
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in /Applications/*|*" /Applications/"*) continue ;; esac
+    ports=$(listen_ports_for_pids "$pid")
+    [ -z "$ports" ] && continue
+    if [ "$found" -eq 0 ]; then
+      echo
+      printf "${C_B}%s${C_0}\n" "另: 手动启动、不受 launchd 管理的本地服务 (kill <PID> 结束):"
+      found=1
+    fi
+    # 去掉解释器的长路径前缀, 让脚本路径露出来: /opt/.../python x.py → python x.py
+    disp=$(printf '%s' "$cmd" | sed -E 's#^(/[^ ]*/)?([^ /]+)#\2#')
+    printf "  ${C_Y}●${C_0} PID %-7s 端口 %-12s %s\n" "$pid" "$ports" "${disp:0:110}"
+  done
+}
+
+# ---------- 动作 ----------
+act_start() {
+  launchctl enable "$GUI/$1" 2>/dev/null
+  if launchctl print "$GUI/$1" &>/dev/null; then
+    launchctl kickstart "$GUI/$1" 2>/dev/null && echo "✔ 已启动 $1" || echo "✗ 启动失败 $1"
+  elif [ -f "$LA_DIR/$1.plist" ]; then
+    launchctl bootstrap "$GUI" "$LA_DIR/$1.plist" 2>/dev/null && echo "✔ 已启动 $1" \
+      || { launchctl load -w "$LA_DIR/$1.plist" 2>/dev/null && echo "✔ 已启动 $1" || echo "✗ 启动失败 $1"; }
+  else
+    echo "✗ 找不到 $LA_DIR/$1.plist"
+  fi
+}
+
+act_stop() {
+  launchctl bootout "$GUI/$1" 2>/dev/null && echo "✔ 已停止 $1" \
+    || { launchctl unload "$LA_DIR/$1.plist" 2>/dev/null && echo "✔ 已停止 $1" || echo "✗ 未在运行(或停止失败) $1"; }
+}
+
+act_stop_disable() {
+  launchctl disable "$GUI/$1" 2>/dev/null
+  act_stop "$1"
+  echo "  └ 已禁止 $1 开机自启(恢复: svc enable $1)"
+}
+
+act_restart() {
+  if launchctl print "$GUI/$1" &>/dev/null; then
+    launchctl kickstart -k "$GUI/$1" 2>/dev/null && echo "✔ 已重启 $1" || echo "✗ 重启失败 $1"
+  else
+    act_start "$1"
+  fi
+}
+
+act_disable() { launchctl disable "$GUI/$1" 2>/dev/null && echo "✔ 已禁止自启 $1" || echo "✗ 操作失败 $1"; }
+act_enable()  { launchctl enable "$GUI/$1" 2>/dev/null && echo "✔ 已恢复自启 $1" || echo "✗ 操作失败 $1"; }
+
+apply() {
+  local a="$1"; shift
+  local l
+  for l in "$@"; do
+    case "$a" in
+      start)        act_start "$l" ;;
+      stop)         act_stop "$l" ;;
+      stop-disable) act_stop_disable "$l" ;;
+      restart)      act_restart "$l" ;;
+      disable)      act_disable "$l" ;;
+      enable)       act_enable "$l" ;;
+    esac
+  done
+}
+
+# ---------- 交互模式 ----------
+interactive() {
+  while true; do
+    print_table
+    print_manual
+    printf "选择服务序号(空格分隔, a=全部; 回车=刷新, q=退出): "
+    local sel act i idx sel_labels=""
+    IFS= read -r sel || exit 0
+    case "$sel" in
+      q|quit|exit|退出) exit 0 ;;
+      "") continue ;;
+    esac
+    if [ "$sel" = "a" ] || [ "$sel" = "all" ] || [ "$sel" = "全部" ]; then
+      for i in $(seq 1 "$N"); do sel_labels="$sel_labels $(label_at "$i")"; done
+    else
+      for idx in $sel; do
+        case "$idx" in *[!0-9]*) echo "✗ 无效序号: $idx"; sel_labels=bad; break ;; esac
+        if [ "$idx" -ge 1 ] && [ "$idx" -le "$N" ]; then
+          sel_labels="$sel_labels $(label_at "$idx")"
+        else
+          echo "✗ 序号超出范围(1-$N): $idx"; sel_labels=bad; break
+        fi
+      done
+      [ "$sel_labels" = "bad" ] && continue
+    fi
+    printf "动作: [s]启动  [t]停止(本次)  [T]停止并禁自启  [r]重启  [d]仅禁自启  [e]仅恢复自启 : "
+    IFS= read -r act || exit 0
+    case "$act" in
+      s) apply start $sel_labels ;;
+      t) apply stop $sel_labels ;;
+      T) apply stop-disable $sel_labels ;;
+      r) apply restart $sel_labels ;;
+      d) apply disable $sel_labels ;;
+      e) apply enable $sel_labels ;;
+      *) echo "(未执行)" ;;
+    esac
+  done
+}
+
+# ---------- 入口 ----------
+main() {
+  if [ $# -eq 0 ]; then interactive; return; fi
+  local cmd="$1"; shift
+  case "$cmd" in
+    list|ls|status) print_table; print_manual ;;
+    start|stop|stop-disable|restart|disable|enable)
+      [ $# -eq 0 ] && { echo "用法: svc $cmd <序号|label>..."; exit 1; }
+      local idx l args=()
+      for idx in "$@"; do
+        l=$(label_index "$idx")
+        if [ -n "$l" ]; then args+=("$l"); else echo "✗ 无此服务: $idx"; fi
+      done
+      [ ${#args[@]} -gt 0 ] && apply "$cmd" "${args[@]}"
+      print_table
+      ;;
+    all)
+      [ $# -eq 0 ] && { echo "用法: svc all <start|stop|stop-disable|restart|disable|enable>"; exit 1; }
+      local a="$1" i labels=""
+      for i in $(seq 1 "$N"); do labels="$labels $(label_at "$i")"; done
+      apply "$a" $labels
+      print_table
+      ;;
+    -h|--help|help) sed -n '2,28p' "$0" ;;
+    *) echo "未知命令: $cmd  (svc help 查看用法)"; exit 1 ;;
+  esac
+}
+
+main "$@"
