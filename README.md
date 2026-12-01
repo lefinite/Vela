@@ -71,25 +71,28 @@ Traditional macOS cleaners (such as Tencent Lemon) leave two blind spots wide op
 - **macOS 13.0 (Ventura)+** (Apple Silicon & Intel)
 - Optional (build from source): Xcode Command Line Tools (`xcode-select --install`)
 
-### Run Prebuilt App
+### Download Prebuilt Release (Recommended)
 
-```bash
-git clone https://github.com/lefinite/Vela.git
-cd Vela
-open Vela.app
-```
+Download **`Vela-1.0.0-universal.dmg`** (Universal: Apple Silicon & Intel, macOS 13.0+) from [GitHub Releases](https://github.com/lefinite/Vela/releases/latest), open it, and drag **Vela** into **Applications**.
 
-> Drag `Vela.app` to `/Applications` and enable **Launch at Login** in **⚙ Preferences** (`⌘,`).
+> Because Vela is an open-source build without paid Apple notarization, macOS Gatekeeper may show *"Vela is damaged"* or *"unidentified developer"* on first launch. Run this once in Terminal after dragging to `/Applications`:
+> ```bash
+> xattr -cr /Applications/Vela.app
+> ```
+> Then open Vela and enable **Launch at Login** in **⚙ Preferences** (`⌘,`).
 
 ### Build from Single-File Source
 
 Zero third-party dependencies — the entire app lives in [`Vela.swift`](./Vela.swift):
 
 ```bash
-swiftc -O Vela.swift -o Vela.app/Contents/MacOS/Vela
-codesign --force --deep --sign - Vela.app
+git clone https://github.com/lefinite/Vela.git
+cd Vela
+./scripts/release.sh
 open Vela.app
 ```
+
+*(Requires `brew install create-dmg` for DMG packaging. To compile a quick local binary only: `swiftc -O Vela.swift -o Vela.app/Contents/MacOS/Vela && codesign --force --deep --sign - Vela.app`.)*
 
 ### CLI Debug Scan
 

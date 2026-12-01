@@ -71,25 +71,28 @@ https://github.com/user-attachments/assets/f9d446fa-110e-4261-be97-6c6a721bd95a
 - **macOS 13.0 (Ventura) 及以上**（Apple Silicon & Intel）
 - 从源码编译需安装 Xcode Command Line Tools（`xcode-select --install`）
 
-### 直接运行
+### 下载安装（推荐）
 
-```bash
-git clone https://github.com/lefinite/Vela.git
-cd Vela
-open Vela.app
-```
+前往 [GitHub Releases](https://github.com/lefinite/Vela/releases/latest) 下载 **`Vela-1.0.0-universal.dmg`**（Universal 双架构，支持 Apple Silicon 与 Intel，macOS 13.0+），打开后将 **Vela** 拖入 **Applications** 即可。
 
-> 建议拖入 `/Applications`，并在 **⚙ 偏好设置**（`⌘,`）中开启「开机自动启动」。
+> 由于本软件为免费开源构建（未购买 Apple 公证），首次打开如遇到「已损坏，无法打开」或「无法验证开发者」提示，拖入 `/Applications` 后在终端执行一次以下命令即可正常使用：
+> ```bash
+> xattr -cr /Applications/Vela.app
+> ```
+> 启动后可在 **⚙ 偏好设置**（`⌘,`）中开启「开机自动启动」。
 
 ### 从单文件源码编译
 
 零第三方依赖，全部源码都在 [`Vela.swift`](./Vela.swift) 中：
 
 ```bash
-swiftc -O Vela.swift -o Vela.app/Contents/MacOS/Vela
-codesign --force --deep --sign - Vela.app
+git clone https://github.com/lefinite/Vela.git
+cd Vela
+./scripts/release.sh
 open Vela.app
 ```
+
+*（打包 `.dmg` 需安装 `brew install create-dmg`。仅本地快速编译可运行 `swiftc -O Vela.swift -o Vela.app/Contents/MacOS/Vela && codesign --force --deep --sign - Vela.app`。）*
 
 ### 命令行调试扫描
 
