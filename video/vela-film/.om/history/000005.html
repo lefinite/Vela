@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN" data-composition-variables='[
+  {"id":"brandName","type":"string","label":"品牌名","default":"Vela"},
+  {"id":"repoUrl","type":"string","label":"仓库地址","default":"github.com/lefinite/Vela"},
+  {"id":"accent","type":"color","label":"强调色","default":"#EA580C"},
+  {"id":"endHold","type":"number","label":"结尾停留（秒）","default":0.75,"min":0,"max":3,"step":0.05,"group":"节奏"}
+]'>
+<head>
+<meta charset="utf-8">
+<title>Vela · 14s Launch Film</title>
+<script src="vendor/gsap.min.js"></script>
+<script src="vendor/om.js"></script>
+<style>
+  :root {
+    --bg-top: #F7F9FC;
+    --bg-bot: #E9EEF6;
+    --ink: #0F172A;
+    --muted: #5B677B;
+    --glass: rgba(255, 255, 255, 0.84);
+    --glass-border: rgba(15, 23, 42, 0.08);
+    --accent: #EA580C;
+    --amber-soft: rgba(245, 158, 11, 0.16);
+    --green: #16A34A;
+    --sky: #0284C7;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg-top); }
+  #film {
+    position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background: linear-gradient(160deg, var(--bg-top) 0%, var(--bg-bot) 100%);
+    color: var(--ink); font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Airy luminous studio orbs (before content in DOM) */
+  .orb { position: absolute; border-radius: 50%; pointer-events: none; filter: blur(90px); }
+  .orb-1 { width: 780px; height: 780px; left: -120px; top: -180px; background: rgba(251, 191, 36, 0.22); }
+  .orb-2 { width: 820px; height: 820px; right: -160px; bottom: -200px; background: rgba(56, 189, 248, 0.20); }
+  .orb-3 { width: 520px; height: 520px; left: 700px; top: 260px; background: rgba(255, 255, 255, 0.75); }
+
+  .layer { position: absolute; inset: 0; pointer-events: none; }
+
+  /* ---------- FLOATING macOS MENU BAR PILL ---------- */
+  .mb-pill {
+    position: absolute; left: 50%; top: 56px; margin-left: -170px; width: 340px; height: 64px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1.5px solid rgba(15, 23, 42, 0.10);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255,255,255,0.9);
+    display: flex; align-items: center; justify-content: center; gap: 18px;
+    opacity: 0; z-index: 30;
+  }
+  .mb-sep { width: 1.5px; height: 28px; background: rgba(15, 23, 42, 0.14); }
+  .mb-spd {
+    font-family: var(--font-mono); font-size: 16px; font-weight: 700; line-height: 1.18;
+    font-variant-numeric: tabular-nums;
+  }
+  .mb-spd .up { color: #0F172A; }
+  .mb-spd .dn { color: var(--sky); }
+  .mb-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); }
+  .mb-tag { font-family: var(--font-mono); font-size: 16px; font-weight: 700; color: var(--muted); }
+
+  /* ---------- BEAT 1: AIRY FLOATING AI SERVICE PILLS ---------- */
+  .hook-copy {
+    position: absolute; left: 0; right: 0; top: 245px; text-align: center; opacity: 0;
+  }
+  .hook-eyebrow {
+    display: inline-block; padding: 8px 20px; border-radius: 999px;
+    background: rgba(234, 88, 12, 0.10); color: var(--accent);
+    font-family: var(--font-mono); font-size: 20px; font-weight: 700; letter-spacing: 1px;
+    margin-bottom: 22px;
+  }
+  .hook-h1 {
+    font-size: 86px; font-weight: 800; letter-spacing: -2.5px; line-height: 1.15; margin: 0;
+    color: var(--ink);
+  }
+  .hook-h1 span { color: var(--accent); }
+
+  .float-pill {
+    position: absolute; display: inline-flex; align-items: center; gap: 14px;
+    padding: 18px 26px; border-radius: 999px;
+    background: var(--glass); border: 1.5px solid var(--glass-border);
+    box-shadow: 0 18px 42px rgba(15, 23, 42, 0.08);
+    font-family: var(--font-mono); font-size: 23px; font-weight: 700; color: var(--ink);
+    opacity: 0;
+  }
+  .fp-dot { width: 10px; height: 10px; border-radius: 50%; background: #F59E0B; }
+  .fp-mem { color: var(--accent); font-weight: 800; }
+
+  /* ---------- BEAT 2: LIGHT FROSTED VELA HUD + APP PEEK ---------- */
+  .hud-stage {
+    position: absolute; left: 0; right: 0; top: 152px; height: 740px;
+    display: flex; align-items: flex-start; justify-content: center; gap: 40px;
+    opacity: 0;
+  }
+  .vela-card {
+    width: 610px; border-radius: 26px;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1.5px solid rgba(15, 23, 42, 0.09);
+    box-shadow: 0 32px 80px rgba(15, 23, 42, 0.12), inset 0 1px 0 #FFFFFF;
+    overflow: hidden;
+  }
+  .vc-tabs {
+    height: 66px; padding: 0 28px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+  }
+  .vc-tab-group { display: flex; gap: 32px; }
+  .vc-tab { position: relative; font-size: 22px; font-weight: 700; color: #8A94A6; padding: 18px 0; }
+  .vc-tab.active { color: var(--ink); }
+  .vc-tab.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3.5px;
+    border-radius: 2px; background: var(--accent);
+  }
+  .vc-badge {
+    font-family: var(--font-mono); font-size: 16px; font-weight: 700;
+    padding: 6px 14px; border-radius: 999px;
+    background: rgba(22, 163, 74, 0.12); color: var(--green); opacity: 0;
+  }
+  .vc-sum {
+    height: 88px; padding: 0 28px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+  }
+  .vc-mem {
+    font-family: var(--font-mono); font-size: 44px; font-weight: 800; color: var(--ink);
+    font-variant-numeric: tabular-nums; letter-spacing: -1px;
+  }
+  .vc-meta { font-family: var(--font-mono); font-size: 21px; font-weight: 600; color: var(--muted); }
+  .vc-rows { padding: 18px 20px 22px; display: flex; flex-direction: column; gap: 11px; }
+  .vc-row {
+    position: relative; height: 60px; border-radius: 14px;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px 0 20px; overflow: hidden;
+  }
+  .vc-bar {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 14px;
+    background: rgba(15, 23, 42, 0.055); transform-origin: 0 50%;
+  }
+  .vc-row.hot .vc-bar { background: rgba(245, 158, 11, 0.22); }
+  .vc-rname { position: relative; z-index: 2; font-family: var(--font-mono); font-size: 21px; font-weight: 700; color: var(--ink); }
+  .vc-rright { position: relative; z-index: 2; display: flex; align-items: center; gap: 14px; }
+  .vc-rmem { font-family: var(--font-mono); font-size: 21px; font-weight: 700; color: var(--muted); }
+  .vc-row.hot .vc-rmem { color: var(--accent); }
+  .vc-x {
+    width: 34px; height: 34px; border-radius: 50%;
+    background: rgba(15, 23, 42, 0.07); color: #475569;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; font-weight: 800;
+  }
+
+  /* Companion APP Peek Card (Right side of HUD) */
+  .app-peek {
+    width: 470px; border-radius: 26px; padding: 26px 28px;
+    background: rgba(255, 255, 255, 0.82);
+    border: 1.5px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.09);
+    opacity: 0;
+  }
+  .ap-kicker {
+    font-family: var(--font-mono); font-size: 16px; font-weight: 700;
+    color: var(--sky); letter-spacing: 1px; margin-bottom: 8px;
+  }
+  .ap-title { font-size: 30px; font-weight: 800; margin: 0 0 20px; color: var(--ink); }
+  .ap-list { display: flex; flex-direction: column; gap: 12px; }
+  .ap-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 13px 18px; border-radius: 14px;
+    background: rgba(15, 23, 42, 0.04); font-size: 21px; font-weight: 700;
+  }
+  .ap-item .ap-tag {
+    font-size: 15px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: rgba(2, 132, 199, 0.12); color: var(--sky);
+  }
+  .ap-item .ap-mem { font-family: var(--font-mono); color: var(--muted); font-size: 19px; }
+
+  /* ---------- BEAT 3: 3 WEIGHTLESS CRAFT CARDS ---------- */
+  .craft-row {
+    position: absolute; left: 140px; right: 140px; top: 270px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px;
+    opacity: 0;
+  }
+  .craft-card {
+    border-radius: 28px; padding: 48px 40px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1.5px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.09);
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .cc-num {
+    font-family: var(--font-mono); font-size: 76px; font-weight: 800;
+    letter-spacing: -3px; line-height: 1.05; font-variant-numeric: tabular-nums;
+  }
+  .cc-num.amber { color: var(--accent); }
+  .cc-num.sky { color: var(--sky); font-size: 56px; padding: 10px 0; }
+  .cc-num.green { color: var(--green); font-size: 64px; padding: 6px 0; }
+  .cc-title { font-size: 32px; font-weight: 800; color: var(--ink); }
+  .cc-sub { font-size: 22px; color: var(--muted); line-height: 1.45; }
+
+  /* ---------- BEAT 4: APPLE-STYLE OUTRO ---------- */
+  .outro {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    opacity: 0;
+  }
+  .real-appicon {
+    width: 184px; height: 184px; display: block;
+    filter: drop-shadow(0 24px 44px rgba(15, 23, 42, 0.22));
+  }
+  .outro-title { font-size: 98px; font-weight: 800; letter-spacing: -3px; margin: 0; color: var(--ink); }
+  .outro-sub { font-size: 34px; font-weight: 500; color: var(--muted); margin: 0; }
+  .repo-pill {
+    display: inline-flex; align-items: center; gap: 20px;
+    padding: 18px 34px; border-radius: 999px;
+    background: #FFFFFF; border: 1.5px solid rgba(15, 23, 42, 0.12);
+    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.08);
+    font-family: var(--font-mono); font-size: 30px; font-weight: 700; color: var(--ink);
+    margin-top: 6px;
+  }
+  .star-btn {
+    padding: 8px 22px; border-radius: 999px;
+    background: rgba(234, 88, 12, 0.12); color: var(--accent);
+    font-size: 24px; font-weight: 800;
+  }
+
+  /* Click ripple + macOS cursor */
+  .ripple {
+    position: absolute; left: 0; top: 0; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+    border-radius: 50%; border: 3px solid var(--accent); opacity: 0; z-index: 49; pointer-events: none;
+  }
+  .cursor { position: absolute; left: 0; top: 0; width: 38px; height: 38px; opacity: 0; z-index: 50; pointer-events: none; }
+
+  /* Light minimal floating subtitles */
+  .sub-wrap {
+    position: absolute; left: 160px; right: 160px; bottom: 38px;
+    display: flex; justify-content: center; z-index: 60; pointer-events: none;
+  }
+  .sub-text {
+    padding: 10px 26px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.82); color: #FFFFFF;
+    font-size: 27px; font-weight: 600; letter-spacing: 0.3px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+    opacity: 0;
+  }
+</style>
+</head>
+<body>
+<div id="film" data-composition-id="film" data-width="1920" data-height="1080">
+  <!-- Airy Studio Background -->
+  <div class="orb orb-1" id="orb1"></div>
+  <div class="orb orb-2" id="orb2"></div>
+  <div class="orb orb-3"></div>
+
+  <!-- Floating macOS Menu Bar Pill -->
+  <div class="mb-pill" id="mb-pill" data-om-id="menubar-pill" data-layout-allow-occlusion>
+    <svg width="24" height="24" viewBox="0 0 16 16">
+      <path d="M7.1 3.6 C3.6 8.0 2.4 12.6 2.4 12.6 L7.1 12.6 Z" fill="#0F172A" opacity="0.40"/>
+      <path d="M8.3 1.0 C13.5 5.8 14.4 13.0 14.4 13.0 C11.2 12.2 8.3 12.4 8.3 12.4 Z" fill="#0F172A"/>
+    </svg>
+    <div class="mb-sep"></div>
+    <div class="mb-spd">
+      <div class="up" id="mb-up">↑ 14.2 K/s</div>
+      <div class="dn" id="mb-dn">↓ 2.4 M/s</div>
+    </div>
+    <div class="mb-sep"></div>
+    <span class="mb-dot"></span>
+    <span class="mb-tag" id="mb-tag">5 项后台</span>
+  </div>
+
+  <!-- BEAT 1: FLOATING AI SERVICES -->
+  <div class="layer" id="s-hook" data-om-id="scene-hook">
+    <div class="hook-copy" id="hook-copy">
+      <div class="hook-eyebrow">AI-ERA macOS PROCESS RADAR</div>
+      <h1 class="hook-h1">AI 跑过的后台服务<br>正在<span>悄悄吃掉内存</span>？</h1>
+    </div>
+
+    <div class="float-pill" id="fp1" style="left:200px;top:630px"><span class="fp-dot"></span>ollama serve <span class="fp-mem">1.42 GB</span></div>
+    <div class="float-pill" id="fp2" style="left:650px;top:730px"><span class="fp-dot"></span>next dev :3000 <span class="fp-mem">684 MB</span></div>
+    <div class="float-pill" id="fp3" style="left:1140px;top:625px"><span class="fp-dot"></span>mcp-playwright <span class="fp-mem">412 MB</span></div>
+    <div class="float-pill" id="fp4" style="left:360px;top:815px"><span class="fp-dot"></span>uvicorn :8000 <span class="fp-mem">296 MB</span></div>
+    <div class="float-pill" id="fp5" style="left:1100px;top:810px"><span class="fp-dot"></span>vite dev :5173 <span class="fp-mem">185 MB</span></div>
+  </div>
+
+  <!-- BEAT 2: FROSTED VELA HUD + APP PEEK -->
+  <div class="hud-stage" id="hud-stage" data-om-id="scene-hud">
+    <div class="vela-card" id="vela-card">
+      <div class="vc-tabs">
+        <div class="vc-tab-group">
+          <div class="vc-tab active">后台服务</div>
+          <div class="vc-tab">APP</div>
+        </div>
+        <span class="vc-badge" id="vc-badge">✓ 已释放 2.52 GB</span>
+      </div>
+      <div class="vc-sum">
+        <span class="vc-mem" id="hud-total">3.08 GB</span>
+        <span class="vc-meta" id="hud-meta">5 项 · CPU 29%</span>
+      </div>
+      <div class="vc-rows">
+        <div class="vc-row hot" id="vr1"><div class="vc-bar" style="width:68%"></div><span class="vc-rname">ollama serve (llama3.2)</span><div class="vc-rright"><span class="vc-rmem">1.42 GB</span><span class="vc-x">✕</span></div></div>
+        <div class="vc-row" id="vr2"><div class="vc-bar" style="width:45%"></div><span class="vc-rname">next dev (ai-saas)</span><div class="vc-rright"><span class="vc-rmem">684 MB</span><span class="vc-x">✕</span></div></div>
+        <div class="vc-row" id="vr3"><div class="vc-bar" style="width:32%"></div><span class="vc-rname">mcp-server-playwright</span><div class="vc-rright"><span class="vc-rmem">412 MB</span><span class="vc-x">✕</span></div></div>
+        <div class="vc-row" id="vr4"><div class="vc-bar" style="width:24%"></div><span class="vc-rname">uvicorn agent_api:app</span><div class="vc-rright"><span class="vc-rmem">296 MB</span><span class="vc-x">✕</span></div></div>
+        <div class="vc-row" id="vr5"><div class="vc-bar" style="width:16%"></div><span class="vc-rname">vite dev (admin-ui)</span><div class="vc-rright"><span class="vc-rmem">185 MB</span><span class="vc-x">✕</span></div></div>
+      </div>
+    </div>
+
+    <div class="app-peek" id="app-peek">
+      <div class="ap-kicker">ALL APPS · 零遗漏归并</div>
+      <h3 class="ap-title">含菜单栏常驻与隐藏应用</h3>
+      <div class="ap-list">
+        <div class="ap-item"><span>Google Chrome</span><span class="ap-mem">2.84 GB</span></div>
+        <div class="ap-item"><span>ChatGPT</span><span class="ap-mem">940 MB</span></div>
+        <div class="ap-item"><span>Easydict <span class="ap-tag">菜单栏</span></span><span class="ap-mem">92 MB</span></div>
+        <div class="ap-item"><span>FlClash <span class="ap-tag">菜单栏</span></span><span class="ap-mem">68 MB</span></div>
+        <div class="ap-item"><span>Alfred 5 <span class="ap-tag">隐藏</span></span><span class="ap-mem">24 MB</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BEAT 3: 3 AIRY CRAFT CARDS -->
+  <div class="craft-row" id="craft-row" data-om-id="scene-craft">
+    <div class="craft-card" id="cc1">
+      <div class="cc-num amber"><span id="kb-num">0</span> KB</div>
+      <div class="cc-title">纯原生 Swift</div>
+      <div class="cc-sub">单文件编译，原生毛玻璃，告别臃肿</div>
+    </div>
+    <div class="craft-card" id="cc2">
+      <div class="cc-num sky">↓ <span id="spd-num">3.6</span> M/s</div>
+      <div class="cc-title">自带实时网速</div>
+      <div class="cc-sub">物理网卡直采，常驻 &lt; 0.05% CPU</div>
+    </div>
+    <div class="craft-card" id="cc3">
+      <div class="cc-num green">开源免费</div>
+      <div class="cc-title">全本地零上报</div>
+      <div class="cc-sub">6 款极简图标，macOS 13+ 即开即用</div>
+    </div>
+  </div>
+
+  <!-- BEAT 4: APPLE-STYLE OUTRO -->
+  <div class="outro" id="s-outro" data-om-id="scene-outro">
+    <img class="real-appicon" id="outro-icon" src="assets/appicon.png" alt="Vela App Icon">
+    <h1 class="outro-title" id="outro-title" data-var-text="brandName">Vela</h1>
+    <p class="outro-sub" id="outro-sub">AI 时代的 macOS 菜单栏进程管家 · 让 Mac 重回巅峰</p>
+    <div class="repo-pill" id="repo-pill">
+      <span data-var-text="repoUrl">github.com/lefinite/Vela</span>
+      <span class="star-btn" id="star-btn">★ Star</span>
+    </div>
+  </div>
+
+  <!-- Ripple + Cursor -->
+  <div class="ripple" id="ripple" data-layout-allow-occlusion></div>
+  <svg class="cursor" id="cursor" viewBox="0 0 32 32" data-layout-allow-occlusion>
+    <path d="M6 3 L6 26 L12 20 L16.5 29 L20 27.3 L15.5 18.5 L24 18.5 Z"
+          fill="#0F172A" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+  </svg>
+
+  <!-- Minimal Subtitles -->
+  <div class="sub-wrap" data-layout-allow-occlusion>
+    <div class="sub-text" id="sub-text"></div>
+  </div>
+</div>
+
+<script>
+  const V = OM.vars();
+  OM.music({ product: 'app', bpm: 136, style: 'pulse' });
+
+  const tl = gsap.timeline({ paused: true, defaults: { ease: 'power3.out' } });
+  const spring = OM.spring(0.18);
+
+  // Continuous luminous orb drift + live menu bar speed across all 14.3s
+  tl.to('#orb1', { x: 180, y: 110, scale: 1.12, duration: 14.3, ease: 'sine.inOut' }, 0)
+    .to('#orb2', { x: -160, y: -90, scale: 1.1, duration: 14.3, ease: 'sine.inOut' }, 0);
+
+  const spdTick = { t: 0 };
+  const upEl = document.getElementById('mb-up');
+  const dnEl = document.getElementById('mb-dn');
+  tl.to(spdTick, {
+    t: 14.3, duration: 14.3, ease: 'none',
+    onUpdate: () => {
+      upEl.textContent = `↑ ${(10.4 + Math.abs(Math.sin(spdTick.t * 2.4)) * 16.2).toFixed(1)} K/s`;
+      dnEl.textContent = `↓ ${(1.4 + Math.abs(Math.cos(spdTick.t * 1.9)) * 4.5).toFixed(1)} M/s`;
+    }
+  }, 0);
+
+  function rippleAt(at, x, y) {
+    tl.fromTo('#ripple',
+      { x, y, scale: 0.2, opacity: 0.9 },
+      { scale: 1.7, opacity: 0, duration: 0.32, ease: 'power2.out', immediateRender: false },
+      at
+    );
+  }
+
+  // Tight 3-line subtitles (<= 14.3s)
+  const SUBS = [
+    [0.20, 3.85, 'AI 时代，Agent 跑过的后台服务总在悄悄吃内存？'],
+    [4.05, 8.78, '点开菜单栏 Vela，后台服务和隐藏应用一目了然，一键彻底清场。'],
+    [8.98, 13.55, '纯原生四百多 K，自带实时网速，开源免费，让你的 Mac 重回巅峰。']
+  ];
+  const subEl = document.getElementById('sub-text');
+  SUBS.forEach(([s, e, txt]) => {
+    tl.call(() => { subEl.textContent = txt; }, null, s)
+      .fromTo(subEl, { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.16, immediateRender: false }, s)
+      .to(subEl, { opacity: 0, y: -6, duration: 0.14 }, e - 0.14);
+  });
+
+  // ==================== BEAT 1: AIRY FLOATING PILLS -> CONVERGE INTO MENU BAR (0.0 -> 3.95) ====================
+  tl.addLabel('scene:hook', 0)
+    .fromTo('#mb-pill', { opacity: 0, y: -40, scale: 0.86 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: spring }, OM.sfx('pop', 0.05))
+    .fromTo('#hook-copy', { opacity: 0, y: 34, scale: 0.96 }, { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: spring }, 0.15)
+    .fromTo('#fp1', { opacity: 0, x: -70, y: 40, scale: 0.85 }, { opacity: 1, x: 0, y: 0, scale: 1, duration: 0.5, ease: spring }, OM.sfx('pop', 0.45))
+    .fromTo('#fp2', { opacity: 0, y: 60, scale: 0.85 }, { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: spring }, OM.sfx('pop', 0.70))
+    .fromTo('#fp3', { opacity: 0, x: 70, y: 40, scale: 0.85 }, { opacity: 1, x: 0, y: 0, scale: 1, duration: 0.5, ease: spring }, OM.sfx('pop', 0.95))
+    .fromTo('#fp4', { opacity: 0, x: -40, y: 50, scale: 0.85 }, { opacity: 1, x: 0, y: 0, scale: 1, duration: 0.48, ease: spring }, 1.20)
+    .fromTo('#fp5', { opacity: 0, x: 40, y: 50, scale: 0.85 }, { opacity: 1, x: 0, y: 0, scale: 1, duration: 0.48, ease: spring }, 1.38)
+    // Gentle weightless float while reading
+    .to(['#fp1','#fp3','#fp5'], { y: -14, duration: 1.4, ease: 'sine.inOut' }, 1.6)
+    .to(['#fp2','#fp4'], { y: 12, duration: 1.4, ease: 'sine.inOut' }, 1.6)
+    // Magnetic convergence straight into the top Vela menu bar pill!
+    .to('#hook-copy', { opacity: 0, y: -28, scale: 0.94, duration: 0.32, ease: 'power2.in' }, 3.30)
+    .to(['#fp1','#fp2','#fp3','#fp4','#fp5'], {
+      y: -580, scale: 0.25, opacity: 0, duration: 0.42, stagger: 0.03, ease: 'power3.in'
+    }, OM.sfx('whoosh', 3.35));
+
+  // ==================== BEAT 2: HERO HUD + APP PEEK + 3-CLICK CLEAN SWEEP (3.95 -> 8.90) ====================
+  const totalEl = document.getElementById('hud-total');
+  const metaEl = document.getElementById('hud-meta');
+  const mbTagEl = document.getElementById('mb-tag');
+  const mem = { gb: 3.08 };
+  const updMem = () => {
+    totalEl.textContent = mem.gb >= 1.0 ? mem.gb.toFixed(2) + ' GB' : Math.round(mem.gb * 1024) + ' MB';
+  };
+
+  tl.addLabel('scene:hud', 3.95)
+    // Cursor clicks menu bar pill
+    .fromTo('#cursor', { opacity: 0, x: 1120, y: 200 }, { opacity: 1, x: 960, y: 88, duration: 0.32, ease: 'power2.out', immediateRender: false }, 3.72)
+    .to('#cursor', { scale: 0.80, duration: 0.07 }, 4.02)
+    .to('#cursor', { scale: 1, duration: 0.09 }, 4.09);
+  rippleAt(4.04, 960, 88);
+
+  tl.to('#hud-stage', { opacity: 1, duration: 0.12 }, 4.05)
+    .fromTo('#vela-card', { opacity: 0, y: -44, scale: 0.88 }, { opacity: 1, y: 0, scale: 1, duration: 0.48, ease: spring, immediateRender: false }, OM.sfx('pop', 4.06))
+    .fromTo('.vc-bar', { scaleX: 0 }, { scaleX: 1, duration: 0.48, stagger: 0.05, ease: 'expo.out', immediateRender: false }, 4.28)
+    // Companion APP Peek glides out smoothly
+    .fromTo('#app-peek', { opacity: 0, x: -40, scale: 0.94 }, { opacity: 1, x: 0, scale: 1, duration: 0.48, ease: spring, immediateRender: false }, OM.sfx('pop', 4.75))
+
+    // 3-Click Rapid Clean Sweep!
+    .to('#cursor', { x: 962, y: 356, duration: 0.34, ease: 'power2.inOut' }, 5.65)
+    // Kill 1: ollama (1.42 GB)
+    .to('#cursor', { scale: 0.78, duration: 0.06 }, 6.02)
+    .to('#cursor', { scale: 1, duration: 0.08 }, 6.08)
+    .to('#vr1', { opacity: 0, x: 70, duration: 0.20, ease: 'power2.in' }, OM.sfx('pop', 6.04))
+    .to(['#vr2','#vr3','#vr4','#vr5'], { y: -71, duration: 0.26, ease: spring }, 6.12)
+    .to(mem, { gb: 1.66, duration: 0.35, onUpdate: updMem }, 6.06)
+    .call(() => { metaEl.textContent = '4 项 · CPU 11%'; mbTagEl.textContent = '4 项后台'; }, null, 6.15);
+  rippleAt(6.04, 962, 356);
+
+  // Kill 2: next dev (684 MB)
+  tl.to('#cursor', { scale: 0.78, duration: 0.06 }, 6.82)
+    .to('#cursor', { scale: 1, duration: 0.08 }, 6.88)
+    .to('#vr2', { opacity: 0, x: 70, duration: 0.20, ease: 'power2.in' }, OM.sfx('pop', 6.84))
+    .to(['#vr3','#vr4','#vr5'], { y: -142, duration: 0.26, ease: spring }, 6.92)
+    .to(mem, { gb: 0.98, duration: 0.35, onUpdate: updMem }, 6.86)
+    .call(() => { metaEl.textContent = '3 项 · CPU 5%'; mbTagEl.textContent = '3 项后台'; }, null, 6.95);
+  rippleAt(6.84, 962, 356);
+
+  // Kill 3: mcp-playwright (412 MB)
+  tl.to('#cursor', { scale: 0.78, duration: 0.06 }, 7.56)
+    .to('#cursor', { scale: 1, duration: 0.08 }, 7.62)
+    .to('#vr3', { opacity: 0, x: 70, duration: 0.20, ease: 'power2.in' }, OM.sfx('hit', 7.58))
+    .to(['#vr4','#vr5'], { y: -213, duration: 0.26, ease: spring }, 7.66)
+    .to(mem, { gb: 0.56, duration: 0.35, onUpdate: updMem }, 7.60)
+    .call(() => { metaEl.textContent = '2 项 · CPU 1%'; mbTagEl.textContent = '2 项后台'; }, null, 7.68)
+    .fromTo('#vc-badge', { opacity: 0, scale: 0.75 }, { opacity: 1, scale: 1, duration: 0.38, ease: spring, immediateRender: false }, 7.75);
+  rippleAt(7.58, 962, 356);
+
+  // Clean fold away into Beat 3
+  tl.to(['#hud-stage', '#cursor'], { opacity: 0, y: -32, scale: 0.94, duration: 0.28, ease: 'power2.in' }, 8.62);
+
+  // ==================== BEAT 3: 3 AIRY CRAFT CARDS (8.90 -> 11.75) ====================
+  const kbObj = { v: 0 };
+  const spdCardObj = { v: 1.2 };
+  tl.addLabel('scene:craft', 8.90)
+    .to('#craft-row', { opacity: 1, duration: 0.12 }, 8.90)
+    .fromTo('#cc1', { opacity: 0, y: 54, scale: 0.90 }, { opacity: 1, y: 0, scale: 1, duration: 0.45, ease: spring, immediateRender: false }, OM.sfx('pop', 8.92))
+    .to(kbObj, {
+      v: 475, duration: 0.85, ease: 'expo.out',
+      onUpdate: () => { document.getElementById('kb-num').textContent = Math.round(kbObj.v); }
+    }, 8.98)
+    .fromTo('#cc2', { opacity: 0, y: 54, scale: 0.90 }, { opacity: 1, y: 0, scale: 1, duration: 0.45, ease: spring, immediateRender: false }, OM.sfx('pop', 9.55))
+    .to(spdCardObj, {
+      v: 6.4, duration: 1.9, ease: 'sine.inOut',
+      onUpdate: () => { document.getElementById('spd-num').textContent = spdCardObj.v.toFixed(1); }
+    }, 9.60)
+    .fromTo('#cc3', { opacity: 0, y: 54, scale: 0.90 }, { opacity: 1, y: 0, scale: 1, duration: 0.45, ease: spring, immediateRender: false }, OM.sfx('pop', 10.20))
+    .to('#craft-row', { opacity: 0, scale: 0.92, y: -24, duration: 0.26, ease: 'power2.in' }, 11.48)
+    .to('#mb-pill', { opacity: 0, y: -24, duration: 0.24 }, 11.48);
+
+  // ==================== BEAT 4: APPLE-STYLE OUTRO + STAR CLICK (11.75 -> 14.30) ====================
+  tl.addLabel('scene:outro', 11.75)
+    .to('#s-outro', { opacity: 1, duration: 0.18 }, 11.75)
+    .fromTo('#outro-icon', { opacity: 0, scale: 0.5, rotation: -8 }, { opacity: 1, scale: 1, rotation: 0, duration: 0.52, ease: spring, immediateRender: false }, OM.sfx('hit', 11.78))
+    .fromTo('#outro-title', { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.38, ease: spring, immediateRender: false }, 11.95)
+    .fromTo('#outro-sub', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.36, immediateRender: false }, 12.15)
+    .fromTo('#repo-pill', { opacity: 0, y: 22, scale: 0.92 }, { opacity: 1, y: 0, scale: 1, duration: 0.42, ease: spring, immediateRender: false }, 12.35)
+    // Cursor snaps in and clicks ★ Star!
+    .fromTo('#cursor', { opacity: 0, x: 1380, y: 820 }, { opacity: 1, x: 1185, y: 730, duration: 0.45, ease: 'power2.inOut', immediateRender: false }, 12.60)
+    .to('#cursor', { scale: 0.78, duration: 0.06 }, 13.08)
+    .to('#cursor', { scale: 1, duration: 0.08 }, 13.14)
+    .call(() => {
+      const sb = document.getElementById('star-btn');
+      sb.textContent = '★ Starred';
+      sb.style.background = '#EA580C';
+      sb.style.color = '#FFFFFF';
+    }, null, 13.10)
+    .fromTo('#star-btn', { scale: 0.86 }, { scale: 1.08, duration: 0.24, ease: spring, immediateRender: false }, OM.sfx('pop', 13.10))
+    .to('#star-btn', { scale: 1, duration: 0.18 }, 13.34)
+    .to('#cursor', { opacity: 0, duration: 0.25 }, 13.55)
+    .to({}, { duration: V.endHold }, 13.55);
+  rippleAt(13.10, 1185, 730);
+
+  window.__timelines['film'] = tl;
+</script>
+</body>
+</html>
