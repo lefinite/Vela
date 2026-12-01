@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="464" viewBox="0 0 1200 464" role="img" aria-labelledby="title desc">
+  <title id="title">传统清理工具与 Vela 的可视范围对比</title>
+  <desc id="desc">同一台 Mac 下，传统清理工具漏掉后台 AI 服务与菜单栏应用，Vela 完整呈现全部后台进程与完整进程树并支持一键关闭。</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="100%" stop-color="#111621"/>
+    </linearGradient>
+    <linearGradient id="amberFill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF9500" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FF9500" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="464" rx="24" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="462.5" rx="23.5" fill="none" stroke="#252D3D" stroke-width="1.5"/>
+
+  <!-- Top concise title -->
+  <text x="52" y="54" fill="#F4F6FA" font-size="28" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">同一台 Mac，看见的完全不同</text>
+  <text x="1148" y="52" text-anchor="end" fill="#64748B" font-size="18" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">BLIND SPOT vs FULL RADAR</text>
+
+  <!-- LEFT PANEL: Traditional Cleaners -->
+  <g id="left-traditional" transform="translate(52 80)">
+    <rect width="516" height="346" rx="18" fill="#131720" stroke="#3B2327" stroke-width="1.5"/>
+    <!-- Header -->
+    <path d="M 18 0 H 498 A 18 18 0 0 1 516 18 V 52 H 0 V 18 A 18 18 0 0 1 18 0 Z" fill="#1F1518"/>
+    <circle cx="28" cy="26" r="6" fill="#FF453A"/>
+    <text x="46" y="33" fill="#FCA5A5" font-size="21" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">传统清理工具（如 Lemon）</text>
+
+    <!-- Visible normal app (only 1-2) -->
+    <g transform="translate(20 68)">
+      <rect width="476" height="38" rx="9" fill="#1B212E"/>
+      <circle cx="20" cy="19" r="6" fill="#64748B"/>
+      <text x="38" y="25" fill="#CBD5E1" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Chrome (部分子进程漏算)</text>
+      <text x="460" y="25" text-anchor="end" fill="#94A3B8" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">920 MB</text>
+    </g>
+
+    <!-- Blind spot zone -->
+    <g transform="translate(20 118)">
+      <rect width="476" height="150" rx="12" fill="#141218" stroke="#FF453A" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="6 5"/>
+
+      <!-- Ghosted invisible rows -->
+      <g opacity="0.28">
+        <rect x="14" y="14" width="290" height="28" rx="6" fill="#334155"/>
+        <text x="24" y="34" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ollama serve</text>
+        <text x="462" y="34" text-anchor="end" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.42 GB</text>
+
+        <rect x="14" y="48" width="210" height="28" rx="6" fill="#334155"/>
+        <text x="24" y="68" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">next dev :3000</text>
+        <text x="462" y="68" text-anchor="end" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">684 MB</text>
+
+        <rect x="14" y="82" width="165" height="28" rx="6" fill="#334155"/>
+        <text x="24" y="102" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">mcp-playwright</text>
+        <text x="462" y="102" text-anchor="end" fill="#94A3B8" font-size="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">412 MB</text>
+
+        <rect x="14" y="114" width="140" height="24" rx="6" fill="#334155"/>
+        <text x="24" y="132" fill="#94A3B8" font-size="17" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">Alfred · 菜单栏 App</text>
+      </g>
+
+      <!-- Eye-slash stamp overlay -->
+      <g transform="translate(132 48)">
+        <rect width="212" height="52" rx="26" fill="#2A1418" stroke="#FF453A" stroke-width="1.5"/>
+        <!-- Eye slash icon -->
+        <g transform="translate(24 14)">
+          <path d="M 2 12 Q 12 2 22 12 Q 12 22 2 12 Z" fill="none" stroke="#FF6961" stroke-width="2"/>
+          <circle cx="12" cy="12" r="3" fill="#FF6961"/>
+          <line x1="3" y1="21" x2="21" y2="3" stroke="#FF6961" stroke-width="2.4" stroke-linecap="round"/>
+        </g>
+        <text x="58" y="33" fill="#FCA5A5" font-size="20" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">彻底隐身 · 盲区</text>
+      </g>
+    </g>
+
+    <!-- Bottom verdict pill -->
+    <rect x="20" y="294" width="476" height="36" rx="9" fill="#261418"/>
+    <text x="258" y="318" text-anchor="middle" fill="#FF6961" font-size="19" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">✕ 漏掉 3.08 GB 后台偷跑，找不到元凶</text>
+  </g>
+
+  <!-- CENTER VS ARROW -->
+  <g transform="translate(600 246)">
+    <circle r="24" fill="#181E2A" stroke="#FF9500" stroke-width="2"/>
+    <text y="7" text-anchor="middle" fill="#FF9500" font-size="18" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">VS</text>
+  </g>
+
+  <!-- RIGHT PANEL: Vela -->
+  <g id="right-vela" transform="translate(632 80)">
+    <rect width="516" height="346" rx="18" fill="#141923" stroke="#FF9500" stroke-opacity="0.55" stroke-width="1.5"/>
+    <!-- Header -->
+    <path d="M 18 0 H 498 A 18 18 0 0 1 516 18 V 52 H 0 V 18 A 18 18 0 0 1 18 0 Z" fill="#211A10"/>
+    <!-- Mini twin-sail -->
+    <g transform="translate(20 14) scale(0.52)">
+      <path d="M 19 4 L 3 44 Q 11 40 19 42 Z" fill="#94A0B4"/>
+      <path d="M 24 0 L 44 46 Q 34 40 23 42 Z" fill="#F4F6FA"/>
+    </g>
+    <text x="52" y="33" fill="#FBBF24" font-size="21" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">Vela · 全量透视</text>
+    <text x="494" y="32" text-anchor="end" fill="#FF9500" font-size="18" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">5 项全捕获</text>
+
+    <!-- Illuminated Rows -->
+    <g transform="translate(20 66)">
+      <!-- Row 1 -->
+      <rect y="0" width="330" height="36" rx="8" fill="url(#amberFill)" stroke="#FF9500" stroke-opacity="0.4" stroke-width="1"/>
+      <text x="14" y="24" fill="#F8FAFC" font-size="19" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">ollama serve</text>
+      <text x="424" y="24" text-anchor="end" fill="#FF9500" font-size="19" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">1.42 GB</text>
+      <circle cx="456" cy="18" r="12" fill="#FF453A" fill-opacity="0.22"/>
+      <path d="M 451 13 L 461 23 M 461 13 L 451 23" stroke="#FF6961" stroke-width="2" stroke-linecap="round"/>
+
+      <!-- Row 2 -->
+      <rect y="43" width="236" height="36" rx="8" fill="#1F2736"/>
+      <text x="14" y="67" fill="#E2E8F0" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">next dev :3000</text>
+      <text x="424" y="67" text-anchor="end" fill="#CBD5E1" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">684 MB</text>
+      <circle cx="456" cy="61" r="12" fill="#232B3A"/>
+      <path d="M 451 56 L 461 66 M 461 56 L 451 66" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+
+      <!-- Row 3 -->
+      <rect y="86" width="176" height="36" rx="8" fill="#1F2736"/>
+      <text x="14" y="110" fill="#E2E8F0" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">mcp-playwright</text>
+      <text x="424" y="110" text-anchor="end" fill="#CBD5E1" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">412 MB</text>
+      <circle cx="456" cy="104" r="12" fill="#232B3A"/>
+      <path d="M 451 99 L 461 109 M 461 99 L 451 109" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+
+      <!-- Row 4 -->
+      <rect y="129" width="305" height="36" rx="8" fill="#1A2634" stroke="#0A84FF" stroke-opacity="0.35" stroke-width="1"/>
+      <text x="14" y="153" fill="#E2E8F0" font-size="19" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">Chrome · 整树归并</text>
+      <text x="424" y="153" text-anchor="end" fill="#38BDF8" font-size="19" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">2.84 GB</text>
+      <circle cx="456" cy="147" r="12" fill="#232B3A"/>
+      <path d="M 451 142 L 461 152 M 461 142 L 451 152" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+
+      <!-- Row 5 -->
+      <rect y="172" width="190" height="36" rx="8" fill="#1F2736"/>
+      <text x="14" y="196" fill="#E2E8F0" font-size="19" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">Alfred · 菜单栏 App</text>
+      <text x="424" y="196" text-anchor="end" fill="#94A3B8" font-size="19" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">24 MB</text>
+      <circle cx="456" cy="190" r="12" fill="#232B3A"/>
+      <path d="M 451 185 L 461 195 M 461 185 L 451 195" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+
+    <!-- Bottom verdict pill -->
+    <rect x="20" y="294" width="476" height="36" rx="9" fill="#11241A"/>
+    <text x="258" y="318" text-anchor="middle" fill="#30D158" font-size="19" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">✓ 后台服务 + 全量 App 一眼看清，一键清场</text>
+  </g>
+</svg>

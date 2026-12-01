@@ -3,3 +3,5 @@
 Vela.app/
 *.iconset/
 *.zip
+*.dmg
+dist/

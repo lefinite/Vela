@@ -4,8 +4,7 @@
 //   - 后台服务: 非 .app 形态的自启服务、本地监听服务、后台脚本与常驻进程
 //   - APP:     所有非系统的 .app 应用 (含菜单栏常驻/隐藏图标应用, 整棵进程树合并统计)
 //
-// 程序名字的翻译: 同目录下「程序名称.txt」, 每行 "关键字 = 中文名",
-// 关键字匹配程序的完整命令或服务标签(不分大小写), 每次打开面板都重新读取。
+// 自定义名称: 右键重命名后存入 UserDefaults, 关键字匹配命令或服务标签(不分大小写)。
 //
 // 编译: swiftc -O Vela.swift -o Vela.app/Contents/MacOS/Vela
 // 签名: codesign --force --deep --sign - Vela.app
@@ -14,16 +13,181 @@
 import AppKit
 import CoreText
 import Darwin
+import IOKit
 import ServiceManagement
 
-// ---------- 极轻量网速采样 (纯 getifaddrs 系统调用, 零子进程, <0.05% CPU) ----------
+// ---------- 语言配置 (跟随系统 / 中文 / 英文) ----------
+
+enum AppLanguage: String, CaseIterable {
+    case system = "system"
+    case zh = "zh"
+    case en = "en"
+}
+
+enum L10n {
+    private static let prefKey = "appLanguage"
+
+    static var language: AppLanguage {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: prefKey),
+                  let lang = AppLanguage(rawValue: raw) else { return .system }
+            return lang
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: prefKey)
+        }
+    }
+
+    static var isEnglish: Bool {
+        switch language {
+        case .zh: return false
+        case .en: return true
+        case .system:
+            let preferred = Locale.preferredLanguages.first?.lowercased() ?? "zh"
+            return !preferred.hasPrefix("zh")
+        }
+    }
+
+    @inline(__always)
+    static func t(_ zh: String, _ en: String) -> String {
+        isEnglish ? en : zh
+    }
+}
+
+// ---------- 统一主题色配置 ----------
+
+enum Theme {
+    private static let prefKey = "accentColorHex"
+    static let defaultHex = "#FF9500"
+
+    static let presets: [(hex: String, zh: String, en: String)] = [
+        ("#FF9500", "琥珀橙", "Amber"),
+        ("#0A84FF", "晴空蓝", "Blue"),
+        ("#30D158", "翡翠绿", "Green"),
+        ("#AF52DE", "暮光紫", "Purple"),
+        ("#FF375F", "绯红粉", "Rose"),
+    ]
+
+    private static var cachedHex: String?
+    private static var cachedColor: NSColor?
+
+    static var accentHex: String {
+        get {
+            if let h = cachedHex { return h }
+            let saved = UserDefaults.standard.string(forKey: prefKey) ?? defaultHex
+            let norm = normalizeHex(saved) ?? defaultHex
+            cachedHex = norm
+            return norm
+        }
+        set {
+            let norm = normalizeHex(newValue) ?? defaultHex
+            cachedHex = norm
+            cachedColor = color(fromHex: norm)
+            UserDefaults.standard.set(norm, forKey: prefKey)
+        }
+    }
+
+    static var accent: NSColor {
+        if let c = cachedColor { return c }
+        let c = color(fromHex: accentHex) ?? .systemOrange
+        cachedColor = c
+        return c
+    }
+
+    static var isCustomColor: Bool {
+        let cur = accentHex.uppercased()
+        return !presets.contains { $0.hex.uppercased() == cur }
+    }
+
+    static func setAccent(color: NSColor) {
+        accentHex = hex(from: color)
+    }
+
+    static func normalizeHex(_ raw: String) -> String? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, UInt32(cleaned, radix: 16) != nil else { return nil }
+        return "#" + cleaned.uppercased()
+    }
+
+    static func color(fromHex hex: String) -> NSColor? {
+        guard let norm = normalizeHex(hex),
+              let v = UInt32(norm.dropFirst(), radix: 16) else { return nil }
+        let r = CGFloat((v >> 16) & 0xFF) / 255.0
+        let g = CGFloat((v >> 8) & 0xFF) / 255.0
+        let b = CGFloat(v & 0xFF) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    static func hex(from color: NSColor) -> String {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        let r = Int(round(max(0, min(1, c.redComponent)) * 255))
+        let g = Int(round(max(0, min(1, c.greenComponent)) * 255))
+        let b = Int(round(max(0, min(1, c.blueComponent)) * 255))
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+// ---------- 极轻量系统指标采样 (纯系统调用 getifaddrs / host_statistics / IOKit, 零子进程, <0.05% CPU) ----------
+
+enum MenuBarItem: String, CaseIterable {
+    case icon = "icon"
+    case memory = "memory"
+    case cpu = "cpu"
+    case gpu = "gpu"
+    case netSpeed = "netSpeed"
+
+    static let defaultOrder: [MenuBarItem] = [.icon, .memory, .cpu, .gpu, .netSpeed]
+
+    static func normalizedOrder(_ raw: [String]?) -> [MenuBarItem] {
+        var seen = Set<MenuBarItem>()
+        var result: [MenuBarItem] = []
+        for s in raw ?? [] {
+            if let item = MenuBarItem(rawValue: s), seen.insert(item).inserted {
+                result.append(item)
+            }
+        }
+        for item in defaultOrder where seen.insert(item).inserted {
+            result.append(item)
+        }
+        return result
+    }
+}
+
+struct MenuBarOptions: Equatable {
+    var showIcon: Bool
+    var iconSymbol: String
+    var showNetSpeed: Bool
+    var showMemory: Bool
+    var showCPU: Bool
+    var showGPU: Bool
+    var order: [MenuBarItem] = MenuBarItem.defaultOrder
+
+    var needsMonitor: Bool { showNetSpeed || showMemory || showCPU || showGPU }
+    var enabledCount: Int {
+        (showIcon ? 1 : 0) + (showNetSpeed ? 1 : 0) + (showMemory ? 1 : 0) + (showCPU ? 1 : 0) + (showGPU ? 1 : 0)
+    }
+}
+
+struct SystemMetrics {
+    var tx: Double = 0
+    var rx: Double = 0
+    var memPercent: Int = 0
+    var cpuPercent: Int = 0
+    var gpuPercent: Int = 0
+}
 
 final class NetSpeedMonitor {
+    private let queue = DispatchQueue(label: "com.zhaoxuping.vela.metrics", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var lastRx: UInt64 = 0
     private var lastTx: UInt64 = 0
     private var lastTime: TimeInterval = 0
-    var onUpdate: ((_ txPerSec: Double, _ rxPerSec: Double) -> Void)?
+    private var lastCPUTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
+    private var currentOptions = MenuBarOptions(showIcon: true, iconSymbol: "vela-sail",
+                                                showNetSpeed: true, showMemory: false,
+                                                showCPU: false, showGPU: false)
+    private var lastMetrics = SystemMetrics()
+    var onUpdate: ((SystemMetrics) -> Void)?
 
     // 仅统计物理/活跃非回环网卡 (en*/pdp_ip*), 避免 VPN utun 重复计数
     private static func readBytes() -> (rx: UInt64, tx: UInt64) {
@@ -51,40 +215,169 @@ final class NetSpeedMonitor {
         return (rx, tx)
     }
 
-    func start() {
-        guard timer == nil else { return }
-        let snap = Self.readBytes()
-        lastRx = snap.rx
-        lastTx = snap.tx
-        lastTime = ProcessInfo.processInfo.systemUptime
-        onUpdate?(0, 0)
-
-        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        t.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(300))
-        t.setEventHandler { [weak self] in
-            guard let self else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            let dt = now - self.lastTime
-            guard dt > 0.2 else { return }
-            let cur = Self.readBytes()
-            let dRx = cur.rx >= self.lastRx ? Double(cur.rx - self.lastRx) : 0
-            let dTx = cur.tx >= self.lastTx ? Double(cur.tx - self.lastTx) : 0
-            self.lastRx = cur.rx
-            self.lastTx = cur.tx
-            self.lastTime = now
-            let txRate = dTx / dt
-            let rxRate = dRx / dt
-            DispatchQueue.main.async { [weak self] in
-                self?.onUpdate?(txRate, rxRate)
+    // 内存占比 (与活动监视器「已使用内存 = App 内存 + 联动内存 + 已压缩」口径一致)
+    private static func readMemoryPercent() -> Int {
+        var vm = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &vm) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
             }
         }
-        timer = t
-        t.resume()
+        guard kr == KERN_SUCCESS else { return 0 }
+        let total = ProcessInfo.processInfo.physicalMemory
+        guard total > 0 else { return 0 }
+        let appPages = vm.internal_page_count >= vm.purgeable_count
+            ? UInt64(vm.internal_page_count - vm.purgeable_count)
+            : 0
+        let usedBytes = (appPages + UInt64(vm.wire_count) + UInt64(vm.compressor_page_count)) * UInt64(vm_kernel_page_size)
+        let pct = Int((Double(usedBytes) / Double(total) * 100.0).rounded())
+        return min(100, max(0, pct))
+    }
+
+    // CPU 总计 tick (纯 host_statistics 系统调用)
+    private static func readCPUTicks() -> (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)? {
+        var info = host_cpu_load_info()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return (info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3)
+    }
+
+    // GPU 占用率 (纯 IOKit IOAccelerator PerformanceStatistics, 兼容 Apple Silicon 与 Intel)
+    private static func readGPUPercent() -> Int {
+        guard let matching = IOServiceMatching("IOAccelerator") else { return 0 }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+            return 0
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var maxUtil = 0
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                  let props = propsRef?.takeRetainedValue() as? [String: Any],
+                  let stats = props["PerformanceStatistics"] as? [String: Any] else {
+                continue
+            }
+            let raw = (stats["Device Utilization %"] as? NSNumber)?.intValue
+                ?? (stats["GPU Activity(%)"] as? NSNumber)?.intValue
+                ?? (stats["Renderer Utilization %"] as? NSNumber)?.intValue
+                ?? 0
+            if raw > maxUtil { maxUtil = raw }
+        }
+        return min(100, max(0, maxUtil))
+    }
+
+    func update(options: MenuBarOptions) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let wasRunning = self.timer != nil
+            let prev = self.currentOptions
+            self.currentOptions = options
+
+            if !options.needsMonitor {
+                self.timer?.cancel()
+                self.timer = nil
+                return
+            }
+
+            // 首次开启某项指标时重置基线或立即读取瞬时值
+            if options.showNetSpeed && (!wasRunning || !prev.showNetSpeed) {
+                let snap = Self.readBytes()
+                self.lastRx = snap.rx
+                self.lastTx = snap.tx
+                self.lastTime = ProcessInfo.processInfo.systemUptime
+                self.lastMetrics.tx = 0
+                self.lastMetrics.rx = 0
+            }
+            if options.showCPU && (!wasRunning || !prev.showCPU) {
+                self.lastCPUTicks = Self.readCPUTicks()
+            }
+            if options.showMemory && (!wasRunning || !prev.showMemory) {
+                self.lastMetrics.memPercent = Self.readMemoryPercent()
+            }
+            if options.showGPU && (!wasRunning || !prev.showGPU) {
+                self.lastMetrics.gpuPercent = Self.readGPUPercent()
+            }
+
+            let immediate = self.lastMetrics
+            DispatchQueue.main.async { [weak self] in
+                self?.onUpdate?(immediate)
+            }
+
+            guard self.timer == nil else { return }
+            let t = DispatchSource.makeTimerSource(queue: self.queue)
+            t.schedule(deadline: .now() + 0.8, repeating: 2.0, leeway: .milliseconds(250))
+            t.setEventHandler { [weak self] in
+                self?.sampleOnce()
+            }
+            self.timer = t
+            t.resume()
+        }
+    }
+
+    private func sampleOnce() {
+        let opt = currentOptions
+        var m = lastMetrics
+
+        if opt.showNetSpeed {
+            let now = ProcessInfo.processInfo.systemUptime
+            let dt = now - lastTime
+            if dt > 0.2 {
+                let cur = Self.readBytes()
+                let dRx = cur.rx >= lastRx ? Double(cur.rx - lastRx) : 0
+                let dTx = cur.tx >= lastTx ? Double(cur.tx - lastTx) : 0
+                lastRx = cur.rx
+                lastTx = cur.tx
+                lastTime = now
+                m.tx = dTx / dt
+                m.rx = dRx / dt
+            }
+        }
+
+        if opt.showMemory {
+            m.memPercent = Self.readMemoryPercent()
+        }
+
+        if opt.showCPU {
+            if let cur = Self.readCPUTicks() {
+                if let prev = lastCPUTicks {
+                    let dUser = Double(cur.user &- prev.user)
+                    let dSys = Double(cur.system &- prev.system)
+                    let dIdle = Double(cur.idle &- prev.idle)
+                    let dNice = Double(cur.nice &- prev.nice)
+                    let total = dUser + dSys + dIdle + dNice
+                    if total > 0 {
+                        let used = dUser + dSys + dNice
+                        m.cpuPercent = min(100, max(0, Int((used / total * 100.0).rounded())))
+                    }
+                }
+                lastCPUTicks = cur
+            }
+        }
+
+        if opt.showGPU {
+            m.gpuPercent = Self.readGPUPercent()
+        }
+
+        lastMetrics = m
+        DispatchQueue.main.async { [weak self] in
+            self?.onUpdate?(m)
+        }
     }
 
     func stop() {
-        timer?.cancel()
-        timer = nil
+        queue.async { [weak self] in
+            self?.timer?.cancel()
+            self?.timer = nil
+        }
     }
 
     static func formatRate(_ bytesPerSec: Double) -> String {
@@ -129,13 +422,13 @@ final class NetSpeedMonitor {
         return (String(format: "%.1f", mb / 1024.0), "G/s")
     }
 
-    static let iconChoices: [(symbol: String, name: String)] = [
-        ("vela-sail", "抽象双帆"),
-        ("vela", "几何 V"),
-        ("hexagon", "六边形"),
-        ("leaf", "轻盈叶"),
-        ("speedometer", "仪表盘"),
-        ("bolt.circle", "闪电"),
+    static let iconChoices: [(symbol: String, zh: String, en: String)] = [
+        ("vela-sail", "抽象双帆", "Twin Sails"),
+        ("vela", "几何 V", "Geometric V"),
+        ("hexagon", "六边形", "Hexagon"),
+        ("leaf", "轻盈叶", "Leaf"),
+        ("speedometer", "仪表盘", "Speedometer"),
+        ("bolt.circle", "闪电", "Bolt"),
     ]
 
     // 绘制 Vela 抽象极简双帆单色矢量图标 (与黑白灰 AppIcon 完全同源, isTemplate=true)
@@ -211,71 +504,153 @@ final class NetSpeedMonitor {
             .withSymbolConfiguration(.init(pointSize: pointSize, weight: weight))
     }
 
-    // 仿 Lemon 紧凑菜单栏样式: 箭头紧贴数值、单位略小、窄竖线分隔、无多余留白
-    static func makeMenuBarImage(showIcon: Bool, iconSymbol: String, showNetSpeed: Bool, tx: Double, rx: Double) -> NSImage {
+    // 仿 Lemon 紧凑菜单栏样式: 图标 / 内存 / CPU / GPU / 网速，窄竖线分隔、CoreText 像素级对齐
+    static func makeMenuBarImage(options: MenuBarOptions, metrics: SystemMetrics) -> NSImage {
+        enum Segment {
+            case icon
+            case metric(value: Int, label: String)
+            case netSpeed
+        }
+
+        var segments: [Segment] = []
+        for item in options.order {
+            switch item {
+            case .icon where options.showIcon:
+                segments.append(.icon)
+            case .memory where options.showMemory:
+                segments.append(.metric(value: metrics.memPercent, label: "MEM"))
+            case .cpu where options.showCPU:
+                segments.append(.metric(value: metrics.cpuPercent, label: "CPU"))
+            case .gpu where options.showGPU:
+                segments.append(.metric(value: metrics.gpuPercent, label: "GPU"))
+            case .netSpeed where options.showNetSpeed:
+                segments.append(.netSpeed)
+            default:
+                break
+            }
+        }
+
         let h: CGFloat = 22
         let padX: CGFloat = 2
-        let iconW: CGFloat = showIcon ? 15 : 0
-        let sepW: CGFloat = (showIcon && showNetSpeed) ? 9 : 0    // 4pt + 1pt + 4pt
-        let netW: CGFloat = showNetSpeed ? 47 : 0
-        let totalW = max(20, padX + iconW + sepW + netW + padX)
+        let iconW: CGFloat = 15
+        let metricW: CGFloat = 28
+        let netW: CGFloat = 47
+        let sepW: CGFloat = 9 // 4pt + 1pt + 4pt
+
+        func segmentWidth(_ seg: Segment) -> CGFloat {
+            switch seg {
+            case .icon: return iconW
+            case .metric: return metricW
+            case .netSpeed: return netW
+            }
+        }
+
+        let contentW = segments.reduce(CGFloat(0)) { $0 + segmentWidth($1) }
+        let sepsW = segments.count > 1 ? CGFloat(segments.count - 1) * sepW : 0
+        let totalW = max(20, padX + contentW + sepsW + padX)
 
         let img = NSImage(size: NSSize(width: totalW, height: h), flipped: false) { _ in
             var x = padX
 
-            if showIcon {
-                if let sym = resolveIcon(symbol: iconSymbol, pointSize: 14, weight: .medium) {
-                    let s = sym.size
-                    sym.draw(in: NSRect(x: x + (iconW - s.width) / 2, y: (h - s.height) / 2,
-                                        width: s.width, height: s.height))
+            let valFont = NSFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .medium)
+            let pctFont = NSFont.systemFont(ofSize: 7.5, weight: .medium)
+            let lblFont = NSFont.systemFont(ofSize: 7.5, weight: .semibold)
+
+            for (idx, seg) in segments.enumerated() {
+                if idx > 0 {
+                    NSColor.black.withAlphaComponent(0.65).setFill()
+                    NSRect(x: x + 4, y: 4, width: 1, height: h - 8).fill()
+                    x += sepW
                 }
-                x += iconW
-            }
 
-            if showIcon && showNetSpeed {
-                NSColor.black.withAlphaComponent(0.65).setFill()
-                NSRect(x: x + 4, y: 4, width: 1, height: h - 8).fill()
-                x += sepW
-            }
-
-            if showNetSpeed {
-                let numFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
-                let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
-                let upSym = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 5.5, weight: .semibold))
-                let downSym = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 5.5, weight: .semibold))
-
-                func drawRow(sym: NSImage?, parts: (num: String, unit: String), centerY: CGFloat) {
-                    if let sym {
+                switch seg {
+                case .icon:
+                    if let sym = resolveIcon(symbol: options.iconSymbol, pointSize: 14, weight: .medium) {
                         let s = sym.size
-                        // 对齐 SF Symbol 可视墨水中线并下校 0.5pt，与数字精确上下居中且落整数像素保持锐利
-                        let symY = centerY - sym.alignmentRect.midY - 0.5
-                        sym.draw(in: NSRect(x: x, y: symY, width: s.width, height: s.height))
+                        sym.draw(in: NSRect(x: x + (iconW - s.width) / 2, y: (h - s.height) / 2,
+                                            width: s.width, height: s.height))
                     }
-                    let attr = NSMutableAttributedString(string: parts.num, attributes: [
-                        .font: numFont,
-                        .foregroundColor: NSColor.black,
-                    ])
-                    attr.append(NSAttributedString(string: " " + parts.unit, attributes: [
-                        .font: unitFont,
-                        .foregroundColor: NSColor.black,
-                    ]))
-                    // 直接用 CoreText 精确定位基线，避免向下取整和 NSAttributedString.draw 的隐含行框偏移
+                    x += iconW
+
+                case .metric(let value, let label):
                     if let ctx = NSGraphicsContext.current?.cgContext {
-                        let line = CTLineCreateWithAttributedString(attr)
-                        let baselineY = centerY - numFont.capHeight / 2
+                        let clamped = min(100, max(0, value))
+                        let valAttr = NSMutableAttributedString(string: "\(clamped)", attributes: [
+                            .font: valFont,
+                            .foregroundColor: NSColor.black,
+                        ])
+                        valAttr.append(NSAttributedString(string: "%", attributes: [
+                            .font: pctFont,
+                            .foregroundColor: NSColor.black,
+                        ]))
+                        let valLine = CTLineCreateWithAttributedString(valAttr)
+                        let valW = CGFloat(CTLineGetTypographicBounds(valLine, nil, nil, nil))
+                        let valX = x + (metricW - valW) / 2
+                        let valBaselineY = 15.2 - valFont.capHeight / 2
+
                         ctx.saveGState()
                         ctx.textMatrix = .identity
-                        ctx.textPosition = CGPoint(x: x + 7.5, y: baselineY)
-                        CTLineDraw(line, ctx)
+                        ctx.textPosition = CGPoint(x: valX, y: valBaselineY)
+                        CTLineDraw(valLine, ctx)
+                        ctx.restoreGState()
+
+                        let lblAttr = NSAttributedString(string: label, attributes: [
+                            .font: lblFont,
+                            .foregroundColor: NSColor.black,
+                        ])
+                        let lblLine = CTLineCreateWithAttributedString(lblAttr)
+                        let lblW = CGFloat(CTLineGetTypographicBounds(lblLine, nil, nil, nil))
+                        let lblX = x + (metricW - lblW) / 2
+                        let lblBaselineY = 6.2 - lblFont.capHeight / 2
+
+                        ctx.saveGState()
+                        ctx.textMatrix = .identity
+                        ctx.textPosition = CGPoint(x: lblX, y: lblBaselineY)
+                        CTLineDraw(lblLine, ctx)
                         ctx.restoreGState()
                     }
-                }
+                    x += metricW
 
-                // 两行以 22pt 菜单栏中线 (11.0) 上下对称排布
-                drawRow(sym: upSym, parts: formatRateParts(tx), centerY: 15.5)
-                drawRow(sym: downSym, parts: formatRateParts(rx), centerY: 6.5)
+                case .netSpeed:
+                    let numFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+                    let unitFont = NSFont.systemFont(ofSize: 8.0, weight: .medium)
+                    let upSym = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: nil)?
+                        .withSymbolConfiguration(.init(pointSize: 5.5, weight: .semibold))
+                    let downSym = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?
+                        .withSymbolConfiguration(.init(pointSize: 5.5, weight: .semibold))
+
+                    func drawRow(sym: NSImage?, parts: (num: String, unit: String), centerY: CGFloat) {
+                        if let sym {
+                            let s = sym.size
+                            // 对齐 SF Symbol 可视墨水中线并下校 0.5pt，与数字精确上下居中且落整数像素保持锐利
+                            let symY = centerY - sym.alignmentRect.midY - 0.5
+                            sym.draw(in: NSRect(x: x, y: symY, width: s.width, height: s.height))
+                        }
+                        let attr = NSMutableAttributedString(string: parts.num, attributes: [
+                            .font: numFont,
+                            .foregroundColor: NSColor.black,
+                        ])
+                        attr.append(NSAttributedString(string: " " + parts.unit, attributes: [
+                            .font: unitFont,
+                            .foregroundColor: NSColor.black,
+                        ]))
+                        // 直接用 CoreText 精确定位基线，避免向下取整和 NSAttributedString.draw 的隐含行框偏移
+                        if let ctx = NSGraphicsContext.current?.cgContext {
+                            let line = CTLineCreateWithAttributedString(attr)
+                            let baselineY = centerY - numFont.capHeight / 2
+                            ctx.saveGState()
+                            ctx.textMatrix = .identity
+                            ctx.textPosition = CGPoint(x: x + 7.5, y: baselineY)
+                            CTLineDraw(line, ctx)
+                            ctx.restoreGState()
+                        }
+                    }
+
+                    // 两行以 22pt 菜单栏中线 (11.0) 上下对称排布
+                    drawRow(sym: upSym, parts: formatRateParts(metrics.tx), centerY: 15.5)
+                    drawRow(sym: downSym, parts: formatRateParts(metrics.rx), centerY: 6.5)
+                    x += netW
+                }
             }
 
             return true
@@ -293,7 +668,7 @@ enum ServiceCategory: Int {
 }
 
 struct ServiceInfo {
-    var name: String         // 展示名 (优先用「程序名称.txt」里的中文名)
+    var name: String         // 展示名 (优先用用户自定义名称)
     var pid: pid_t
     var childCount: Int      // 子进程数量 (不含自身)
     var category: ServiceCategory
@@ -309,7 +684,7 @@ struct ServiceInfo {
     var tooltip: String      // 调试用纯文本
     var cpu: Double          // 进程树总 CPU%
     var rssKB: Double        // 进程树总内存 (KB), 比例条 & 排序用
-    var matchedNicknameKey: String? // 命中的「程序名称.txt」关键字, 用于右键重命名/恢复默认
+    var matchedNicknameKey: String? // 命中的自定义名称关键字, 用于右键重命名/恢复默认
 }
 
 // ---------- 详情浮窗 ----------
@@ -403,17 +778,20 @@ final class DetailTip: NSObject {
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: titlePara,
         ]))
-        let tag = s.isLaunchd ? "  开机自启" : (s.category == .app ? "  应用" : "  后台服务")
+        let tag = s.isLaunchd
+            ? L10n.t("  开机自启", "  Launch Agent")
+            : (s.category == .app ? L10n.t("  应用", "  App") : L10n.t("  后台服务", "  Background"))
         out.append(NSAttributedString(string: tag, attributes: [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: s.isLaunchd ? NSColor.systemOrange : NSColor.tertiaryLabelColor,
+            .foregroundColor: s.isLaunchd ? Theme.accent : NSColor.tertiaryLabelColor,
             .paragraphStyle: titlePara,
         ]))
 
         // 结构化键值行 (左列固定对齐, 一眼扫清)
+        let tabLoc: CGFloat = L10n.isEnglish ? 56 : 42
         let kvPara = NSMutableParagraphStyle()
-        kvPara.tabStops = [NSTextTab(textAlignment: .left, location: 42)]
-        kvPara.headIndent = 42
+        kvPara.tabStops = [NSTextTab(textAlignment: .left, location: tabLoc)]
+        kvPara.headIndent = tabLoc
         kvPara.lineSpacing = 3
 
         let keyAttrs: [NSAttributedString.Key: Any] = [
@@ -434,32 +812,39 @@ final class DetailTip: NSObject {
             out.append(NSAttributedString(string: value, attributes: va))
         }
 
-        let memDetail = s.childCount > 0 ? "\(s.memText)（含 \(s.childCount) 个子进程）" : s.memText
-        appendRow("内存", memDetail)
+        let memDetail: String
+        if s.childCount > 0 {
+            memDetail = L10n.isEnglish
+                ? "\(s.memText) (\(s.childCount) \(s.childCount == 1 ? "child" : "children"))"
+                : "\(s.memText)（含 \(s.childCount) 个子进程）"
+        } else {
+            memDetail = s.memText
+        }
+        appendRow(L10n.t("内存", "Memory"), memDetail)
 
-        let cpuVal = s.cpu >= 1.0 ? String(format: "%.0f%%", s.cpu) : "空闲 (<1%)"
-        appendRow("CPU", cpuVal, valueColor: s.cpu >= 10.0 ? .systemOrange : (s.cpu >= 1.0 ? .labelColor : .secondaryLabelColor))
+        let cpuVal = s.cpu >= 1.0 ? String(format: "%.0f%%", s.cpu) : L10n.t("空闲 (<1%)", "Idle (<1%)")
+        appendRow("CPU", cpuVal, valueColor: s.cpu >= 10.0 ? Theme.accent : (s.cpu >= 1.0 ? .labelColor : .secondaryLabelColor))
 
         if !s.upText.isEmpty {
-            appendRow("运行", s.upText, valueColor: .secondaryLabelColor)
+            appendRow(L10n.t("运行", "Uptime"), s.upText, valueColor: .secondaryLabelColor)
         }
         if !s.ports.isEmpty {
-            appendRow("端口", s.ports)
+            appendRow(L10n.t("端口", "Ports"), s.ports)
         }
 
         let idVal = s.isLaunchd ? "\(s.label) (PID \(s.pid))" : "PID \(s.pid)"
-        appendRow("标识", idVal, valueColor: .secondaryLabelColor)
+        appendRow(L10n.t("标识", "ID"), idVal, valueColor: .secondaryLabelColor)
 
         if !s.cmd.isEmpty {
             let shortCmd = s.cmd.replacingOccurrences(of: home + "/", with: "~/")
             let clipped = shortCmd.count > 130 ? String(shortCmd.prefix(130)) + "…" : shortCmd
             let cmdPara = NSMutableParagraphStyle()
-            cmdPara.tabStops = [NSTextTab(textAlignment: .left, location: 42)]
-            cmdPara.headIndent = 42
+            cmdPara.tabStops = [NSTextTab(textAlignment: .left, location: tabLoc)]
+            cmdPara.headIndent = tabLoc
             cmdPara.lineSpacing = 2
             cmdPara.paragraphSpacingBefore = 2
             cmdPara.lineBreakMode = .byCharWrapping
-            out.append(NSAttributedString(string: "\n命令\t", attributes: [
+            out.append(NSAttributedString(string: "\n" + L10n.t("命令", "Cmd") + "\t", attributes: [
                 .font: NSFont.systemFont(ofSize: 11, weight: .regular),
                 .foregroundColor: NSColor.tertiaryLabelColor,
                 .paragraphStyle: cmdPara,
@@ -584,6 +969,15 @@ final class CloseButtonView: NSView {
 final class ProcessBarRowView: NSView {
     // 全局唯一当前悬停行, 保证同一时刻最多只有一行显示 ×, 彻底避免快速划过时残留 ×
     private static weak var activeHovered: ProcessBarRowView?
+    private static var appIconCache: [String: NSImage] = [:]
+
+    private static func cachedAppIcon(forPath path: String) -> NSImage {
+        if let cached = appIconCache[path] { return cached }
+        let img = NSWorkspace.shared.icon(forFile: path)
+        img.size = NSSize(width: 18, height: 18)
+        appIconCache[path] = img
+        return img
+    }
 
     static func clearActiveHover() {
         activeHovered?.setHovered(false)
@@ -633,9 +1027,7 @@ final class ProcessBarRowView: NSView {
             let iconView = NSImageView()
             iconView.translatesAutoresizingMaskIntoConstraints = false
             iconView.imageScaling = .scaleProportionallyUpOrDown
-            let img = NSWorkspace.shared.icon(forFile: p)
-            img.size = NSSize(width: 18, height: 18)
-            iconView.image = img
+            iconView.image = Self.cachedAppIcon(forPath: p)
             addSubview(iconView)
             NSLayoutConstraint.activate([
                 iconView.leadingAnchor.constraint(equalTo: barContainer.leadingAnchor, constant: 6),
@@ -650,7 +1042,7 @@ final class ProcessBarRowView: NSView {
 
         memLabel.stringValue = service.memText
         memLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-        memLabel.textColor = isHotCPU ? .systemOrange : .secondaryLabelColor
+        memLabel.textColor = isHotCPU ? Theme.accent : .secondaryLabelColor
         memLabel.alignment = .right
         memLabel.translatesAutoresizingMaskIntoConstraints = false
         memLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -693,7 +1085,7 @@ final class ProcessBarRowView: NSView {
 
     private func updateBarColor() {
         if isHotCPU {
-            barView.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.14).cgColor
+            barView.layer?.backgroundColor = Theme.accent.withAlphaComponent(0.14).cgColor
         } else {
             barView.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.065).cgColor
         }
@@ -753,19 +1145,19 @@ final class ProcessBarRowView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         DetailTip.shared.hide()
         let m = NSMenu()
-        let renameItem = NSMenuItem(title: "重命名…", action: #selector(handleMenuRename), keyEquivalent: "")
+        let renameItem = NSMenuItem(title: L10n.t("重命名…", "Rename…"), action: #selector(handleMenuRename), keyEquivalent: "")
         renameItem.target = self
         m.addItem(renameItem)
 
         if service.matchedNicknameKey != nil {
-            let resetItem = NSMenuItem(title: "恢复默认名称", action: #selector(handleMenuResetName), keyEquivalent: "")
+            let resetItem = NSMenuItem(title: L10n.t("恢复默认名称", "Reset Name"), action: #selector(handleMenuResetName), keyEquivalent: "")
             resetItem.target = self
             m.addItem(resetItem)
         }
 
         if !service.cmd.isEmpty {
             m.addItem(.separator())
-            let copyItem = NSMenuItem(title: "复制完整命令", action: #selector(handleMenuCopyCmd), keyEquivalent: "")
+            let copyItem = NSMenuItem(title: L10n.t("复制完整命令", "Copy Full Command"), action: #selector(handleMenuCopyCmd), keyEquivalent: "")
             copyItem.target = self
             m.addItem(copyItem)
         }
@@ -816,7 +1208,7 @@ final class TabButton: NSView {
         addSubview(label)
 
         underline.wantsLayer = true
-        underline.layer?.backgroundColor = NSColor.systemOrange.cgColor
+        underline.layer?.backgroundColor = Theme.accent.cgColor
         underline.layer?.cornerRadius = 1
         underline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(underline)
@@ -835,9 +1227,14 @@ final class TabButton: NSView {
 
     required init?(coder: NSCoder) { fatalError("不支持") }
 
+    func setTitle(_ title: String) {
+        label.stringValue = title
+    }
+
     func setActive(_ active: Bool) {
         label.textColor = active ? .labelColor : .secondaryLabelColor
         label.font = NSFont.systemFont(ofSize: 13.5, weight: active ? .semibold : .regular)
+        underline.layer?.backgroundColor = Theme.accent.cgColor
         underline.isHidden = !active
     }
 
@@ -867,6 +1264,112 @@ final class TabButton: NSView {
     }
 }
 
+// ---------- 轻量延时提示气泡 (不依赖 App 激活态, 悬停片刻后浮现) ----------
+
+final class ActionTip: NSObject {
+    static let shared = ActionTip()
+    private var panel: NSPanel?
+    private var effectView: NSVisualEffectView?
+    private var label: NSTextField?
+    private var work: DispatchWorkItem?
+
+    func schedule(text: String, near anchorView: NSView) {
+        cancel()
+        guard !text.isEmpty else { return }
+        let w = DispatchWorkItem { [weak self, weak anchorView] in
+            guard let self, let anchorView else { return }
+            self.show(text: text, near: anchorView)
+        }
+        work = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: w)
+    }
+
+    func cancel() { work?.cancel(); work = nil }
+
+    func hide() {
+        cancel()
+        panel?.orderOut(nil)
+    }
+
+    private static func makeRoundedMask(radius: CGFloat) -> NSImage {
+        let edge = radius * 2 + 2
+        let img = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        img.resizingMode = .stretch
+        return img
+    }
+
+    private func ensurePanel() -> (NSPanel, NSVisualEffectView, NSTextField) {
+        if let p = panel, let ev = effectView, let tf = label {
+            return (p, ev, tf)
+        }
+        let radius: CGFloat = 6
+        let ev = NSVisualEffectView(frame: .zero)
+        ev.material = .popover
+        ev.blendingMode = .behindWindow
+        ev.state = .active
+        ev.maskImage = Self.makeRoundedMask(radius: radius)
+        ev.wantsLayer = true
+        ev.layer?.cornerRadius = radius
+        ev.layer?.masksToBounds = true
+        ev.layer?.borderWidth = 0.5
+        ev.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let tf = NSTextField(labelWithString: "")
+        tf.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        tf.textColor = .labelColor
+        tf.alignment = .center
+        ev.addSubview(tf)
+
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: true)
+        p.contentView = ev
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.ignoresMouseEvents = true
+        p.isReleasedWhenClosed = false
+        p.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 3)
+
+        panel = p
+        effectView = ev
+        label = tf
+        return (p, ev, tf)
+    }
+
+    private func show(text: String, near anchorView: NSView) {
+        guard let win = anchorView.window, win.isVisible,
+              let screen = win.screen ?? NSScreen.main else { return }
+        let (p, ev, tf) = ensurePanel()
+
+        tf.stringValue = text
+        tf.sizeToFit()
+        let padX: CGFloat = 8, padY: CGFloat = 4
+        let w = ceil(tf.frame.width) + padX * 2
+        let h = ceil(tf.frame.height) + padY * 2
+        let box = NSRect(x: 0, y: 0, width: w, height: h)
+        ev.frame = box
+        ev.layer?.borderColor = NSColor.separatorColor.cgColor
+        tf.frame = NSRect(x: padX, y: padY, width: ceil(tf.frame.width), height: ceil(tf.frame.height))
+
+        let anchorRect = win.convertToScreen(anchorView.convert(anchorView.bounds, to: nil))
+        let sf = screen.visibleFrame
+        var x = anchorRect.midX - w / 2
+        x = min(max(x, sf.minX + 6), sf.maxX - w - 6)
+        var y = anchorRect.minY - h - 5
+        if y < sf.minY + 6 {
+            y = anchorRect.maxY + 5
+        }
+        p.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: box.size), display: true)
+        p.invalidateShadow()
+        p.orderFrontRegardless()
+    }
+}
+
 final class FooterActionButton: NSView {
     var onClick: (() -> Void)?
     private let iconView = NSImageView()
@@ -874,17 +1377,18 @@ final class FooterActionButton: NSView {
     private var pressed = false
     private var cursorPushed = false
     private let keyChar: String
+    private var tipTitle: String
 
-    init(title: String, symbol: String, keyEquivalent: String) {
+    init(title: String, symbol: String, keyEquivalent: String, pointSize: CGFloat = 13) {
         self.keyChar = keyEquivalent
+        self.tipTitle = title
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 5
-        toolTip = title
 
         iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular))
         iconView.contentTintColor = .secondaryLabelColor
         iconView.wantsLayer = true
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -902,6 +1406,10 @@ final class FooterActionButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("不支持") }
+
+    func setTitle(_ title: String) {
+        tipTitle = title
+    }
 
     private func updateVisual() {
         let bgAlpha: CGFloat = pressed ? 0.12 : (hovered ? 0.06 : 0.0)
@@ -926,8 +1434,10 @@ final class FooterActionButton: NSView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command),
+        if !keyChar.isEmpty,
+           event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == keyChar {
+            ActionTip.shared.hide()
             onClick?()
             return true
         }
@@ -946,6 +1456,7 @@ final class FooterActionButton: NSView {
         hovered = true
         updateVisual()
         if !cursorPushed { NSCursor.pointingHand.push(); cursorPushed = true }
+        ActionTip.shared.schedule(text: tipTitle, near: self)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -953,9 +1464,11 @@ final class FooterActionButton: NSView {
         pressed = false
         updateVisual()
         if cursorPushed { NSCursor.pop(); cursorPushed = false }
+        ActionTip.shared.hide()
     }
 
     override func mouseDown(with event: NSEvent) {
+        ActionTip.shared.hide()
         pressed = true
         updateVisual()
     }
@@ -976,6 +1489,7 @@ final class FooterActionButton: NSView {
             pressed = false
             updateVisual()
             if cursorPushed { NSCursor.pop(); cursorPushed = false }
+            ActionTip.shared.hide()
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -1005,8 +1519,8 @@ private final class VelaEmptyEmblemView: NSView {
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         let cx = bounds.midX
 
-        // 1. 极淡暖橙氛围光晕 (呼应顶栏指示线与内存徽标)
-        let accent = NSColor.systemOrange.usingColorSpace(.sRGB) ?? .systemOrange
+        // 1. 极淡主题色氛围光晕 (呼应顶栏指示线与内存徽标)
+        let accent = Theme.accent.usingColorSpace(.sRGB) ?? Theme.accent
         let glowColors = [
             accent.withAlphaComponent(isDark ? 0.13 : 0.09).cgColor,
             accent.withAlphaComponent(isDark ? 0.04 : 0.025).cgColor,
@@ -1169,7 +1683,10 @@ private final class EmptyStateView: NSView {
     required init?(coder: NSCoder) { fatalError("不支持") }
 
     func update(for category: ServiceCategory) {
-        titleLabel.stringValue = (category == .background) ? "暂无后台服务" : "暂无运行中的 APP"
+        titleLabel.stringValue = (category == .background)
+            ? L10n.t("暂无后台服务", "No Background Services")
+            : L10n.t("暂无运行中的 App", "No Running Apps")
+        emblem.needsDisplay = true
     }
 }
 
@@ -1183,15 +1700,17 @@ final class PopoverViewController: NSViewController {
     var onRefresh: (() -> Void)?
     var onQuit: (() -> Void)?
 
-    private let bgTab = TabButton(title: "后台服务", category: .background)
-    private let appTab = TabButton(title: "APP", category: .app)
+    private let bgTab = TabButton(title: L10n.t("后台服务", "Services"), category: .background)
+    private let appTab = TabButton(title: L10n.t("App", "Apps"), category: .app)
+    private let settingsBtn = FooterActionButton(title: L10n.t("偏好设置", "Preferences"), symbol: "gearshape", keyEquivalent: ",", pointSize: 13.5)
+    private let badgeIcon = NSImageView()
     private let totalMemLabel = NSTextField(labelWithString: "0 MB")
     private let metaLabel = NSTextField(labelWithString: "")
     private let stackView = NSStackView()
     private let scrollView = HoverSafeScrollView()
     private let emptyView = EmptyStateView()
-    private let refreshBtn = FooterActionButton(title: "刷新", symbol: "arrow.clockwise", keyEquivalent: "r")
-    private let quitBtn = FooterActionButton(title: "退出", symbol: "power", keyEquivalent: "q")
+    private let refreshBtn = FooterActionButton(title: L10n.t("刷新", "Refresh"), symbol: "arrow.clockwise", keyEquivalent: "r")
+    private let quitBtn = FooterActionButton(title: L10n.t("退出", "Quit"), symbol: "power", keyEquivalent: "q")
     private let panelWidth: CGFloat = 336
 
     override func loadView() {
@@ -1211,17 +1730,7 @@ final class PopoverViewController: NSViewController {
         tabBar.addSubview(bgTab)
         tabBar.addSubview(appTab)
 
-        let settingsBtn = NSButton(title: "", target: self, action: #selector(handlePreferences))
-        settingsBtn.setButtonType(.momentaryChange)
-        settingsBtn.isBordered = false
-        settingsBtn.focusRingType = .none
-        settingsBtn.refusesFirstResponder = true
-        (settingsBtn.cell as? NSButtonCell)?.highlightsBy = .contentsCellMask
-        settingsBtn.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "偏好设置")?
-            .withSymbolConfiguration(.init(pointSize: 13.5, weight: .regular))
-        settingsBtn.contentTintColor = .secondaryLabelColor
-        settingsBtn.toolTip = "偏好设置"
-        settingsBtn.translatesAutoresizingMaskIntoConstraints = false
+        settingsBtn.onClick = { [weak self] in self?.onOpenPreferences?() }
         tabBar.addSubview(settingsBtn)
 
         let tabDivider = NSBox()
@@ -1234,10 +1743,9 @@ final class PopoverViewController: NSViewController {
         summaryBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(summaryBar)
 
-        let badgeIcon = NSImageView()
         badgeIcon.image = NSImage(systemSymbolName: "memorychip", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
-        badgeIcon.contentTintColor = .systemOrange
+        badgeIcon.contentTintColor = Theme.accent
         badgeIcon.translatesAutoresizingMaskIntoConstraints = false
         summaryBar.addSubview(badgeIcon)
 
@@ -1311,10 +1819,8 @@ final class PopoverViewController: NSViewController {
             appTab.topAnchor.constraint(equalTo: tabBar.topAnchor),
             appTab.bottomAnchor.constraint(equalTo: tabBar.bottomAnchor),
 
-            settingsBtn.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -14),
+            settingsBtn.trailingAnchor.constraint(equalTo: tabBar.trailingAnchor, constant: -10),
             settingsBtn.centerYAnchor.constraint(equalTo: tabBar.centerYAnchor),
-            settingsBtn.widthAnchor.constraint(equalToConstant: 24),
-            settingsBtn.heightAnchor.constraint(equalToConstant: 24),
 
             tabDivider.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             tabDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -1377,6 +1883,15 @@ final class PopoverViewController: NSViewController {
     func update(allItems: [ServiceInfo], activeTab: ServiceCategory) -> NSSize {
         ProcessBarRowView.clearActiveHover()
         DetailTip.shared.hide()
+        ActionTip.shared.hide()
+
+        bgTab.setTitle(L10n.t("后台服务", "Services"))
+        appTab.setTitle(L10n.t("App", "Apps"))
+        settingsBtn.setTitle(L10n.t("偏好设置", "Preferences"))
+        refreshBtn.setTitle(L10n.t("刷新", "Refresh"))
+        quitBtn.setTitle(L10n.t("退出", "Quit"))
+        badgeIcon.contentTintColor = Theme.accent
+
         bgTab.setActive(activeTab == .background)
         appTab.setActive(activeTab == .app)
 
@@ -1392,10 +1907,15 @@ final class PopoverViewController: NSViewController {
         let totalCPU = shown.reduce(0.0) { $0 + $1.cpu }
         if shown.isEmpty {
             metaLabel.stringValue = ""
-        } else if totalCPU >= 2.0 {
-            metaLabel.stringValue = String(format: "%d 项 · CPU %.0f%%", shown.count, totalCPU)
         } else {
-            metaLabel.stringValue = "\(shown.count) 项"
+            let countText = L10n.isEnglish
+                ? (shown.count == 1 ? "1 item" : "\(shown.count) items")
+                : "\(shown.count) 项"
+            if totalCPU >= 2.0 {
+                metaLabel.stringValue = String(format: "%@ · CPU %.0f%%", countText, totalCPU)
+            } else {
+                metaLabel.stringValue = countText
+            }
         }
 
         let maxRss = shown.map(\.rssKB).max() ?? 1
@@ -1424,6 +1944,7 @@ final class PopoverViewController: NSViewController {
     func clearRows() {
         ProcessBarRowView.clearActiveHover()
         DetailTip.shared.hide()
+        ActionTip.shared.hide()
         for v in stackView.arrangedSubviews {
             stackView.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -1468,19 +1989,24 @@ private final class PrefPreviewBar: NSView {
 }
 
 final class PrefOptionCard: NSView {
+    let item: MenuBarItem
     var onToggle: (() -> Void)?
+    var onMouseDown: ((PrefOptionCard, NSEvent) -> Void)?
+    var onMouseDragged: ((PrefOptionCard, NSEvent) -> Void)?
+    var onMouseUp: ((PrefOptionCard, NSEvent) -> Void)?
     private let checkIcon = NSImageView()
     private let titleLabel: NSTextField
     private var isSelected = false
     private var isHovered = false
+    private var isDragging = false
     private var cursorPushed = false
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    init(title: String, preview: NSView) {
+    init(item: MenuBarItem, title: String, preview: NSView) {
+        self.item = item
         titleLabel = NSTextField(labelWithString: title)
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.cornerRadius = 10
 
@@ -1496,46 +2022,59 @@ final class PrefOptionCard: NSView {
         addSubview(titleLabel)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 96),
-
-            checkIcon.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            checkIcon.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            checkIcon.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            checkIcon.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
             checkIcon.widthAnchor.constraint(equalToConstant: 15),
             checkIcon.heightAnchor.constraint(equalToConstant: 15),
 
             preview.centerXAnchor.constraint(equalTo: centerXAnchor),
-            preview.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -10),
+            preview.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -9),
 
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
         ])
         setSelected(false)
     }
 
     required init?(coder: NSCoder) { fatalError("不支持") }
 
+    func setTitle(_ title: String) {
+        titleLabel.stringValue = title
+    }
+
     func setSelected(_ on: Bool) {
         isSelected = on
         let sym = on ? "checkmark.circle.fill" : "circle"
         checkIcon.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13.5, weight: .medium))
-        checkIcon.contentTintColor = on ? .systemBlue : .tertiaryLabelColor
+        checkIcon.contentTintColor = on ? Theme.accent : .tertiaryLabelColor
         titleLabel.textColor = on ? .labelColor : .secondaryLabelColor
+        updateColors()
+    }
+
+    func setDragging(_ dragging: Bool) {
+        isDragging = dragging
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = dragging ? 0.24 : 0
+        layer?.shadowRadius = dragging ? 9 : 0
+        layer?.shadowOffset = dragging ? CGSize(width: 0, height: -3) : .zero
         updateColors()
     }
 
     private func updateColors() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isSelected {
-            layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(isDark ? 0.16 : 0.07).cgColor
-            layer?.borderWidth = 1.2
-            layer?.borderColor = NSColor.systemBlue.withAlphaComponent(isHovered ? 0.85 : 0.65).cgColor
+            layer?.backgroundColor = Theme.accent.withAlphaComponent(isDark ? (isDragging ? 0.24 : 0.16) : (isDragging ? 0.13 : 0.08)).cgColor
+            layer?.borderWidth = isDragging ? 1.5 : 1.2
+            layer?.borderColor = Theme.accent.withAlphaComponent((isHovered || isDragging) ? 0.90 : 0.65).cgColor
         } else {
-            let bgAlpha: CGFloat = isDark ? (isHovered ? 0.10 : 0.06) : (isHovered ? 0.065 : 0.038)
+            let bgAlpha: CGFloat = isDark
+                ? (isDragging ? 0.14 : (isHovered ? 0.10 : 0.06))
+                : (isDragging ? 0.09 : (isHovered ? 0.065 : 0.038))
             layer?.backgroundColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha).cgColor
-            layer?.borderWidth = 0.5
-            layer?.borderColor = NSColor.labelColor.withAlphaComponent(isDark ? 0.12 : 0.09).cgColor
+            layer?.borderWidth = isDragging ? 1.0 : 0.5
+            layer?.borderColor = NSColor.labelColor.withAlphaComponent(isDark ? (isDragging ? 0.25 : 0.12) : (isDragging ? 0.20 : 0.09)).cgColor
         }
     }
 
@@ -1573,7 +2112,164 @@ final class PrefOptionCard: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onToggle?()
+        if let onMouseDown {
+            onMouseDown(self, event)
+        } else {
+            onToggle?()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        onMouseDragged?(self, event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        onMouseUp?(self, event)
+    }
+}
+
+// 统一等宽 3 列卡片网格，支持直接按住拖拽实时调整菜单栏顺序，点击即开关
+final class MenuBarCardGrid: NSView {
+    var onReorder: (([MenuBarItem]) -> Void)?
+
+    private let columns = 3
+    private let spacing: CGFloat = 10
+    private let cardHeight: CGFloat = 82
+    private var cardsByItem: [MenuBarItem: PrefOptionCard] = [:]
+    private var order: [MenuBarItem] = []
+
+    private weak var draggedCard: PrefOptionCard?
+    private var dragStartPoint: NSPoint = .zero
+    private var dragStartOrigin: NSPoint = .zero
+    private var didDrag = false
+    private var dragCursorPushed = false
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    func configure(cards: [PrefOptionCard], order: [MenuBarItem]) {
+        for sub in subviews { sub.removeFromSuperview() }
+        cardsByItem.removeAll()
+        self.order = order
+
+        for card in cards {
+            cardsByItem[card.item] = card
+            card.onMouseDown = { [weak self] c, e in self?.handleMouseDown(card: c, event: e) }
+            card.onMouseDragged = { [weak self] c, e in self?.handleMouseDragged(card: c, event: e) }
+            card.onMouseUp = { [weak self] c, e in self?.handleMouseUp(card: c, event: e) }
+            addSubview(card)
+        }
+        needsLayout = true
+    }
+
+    var preferredHeight: CGFloat {
+        let rows = max(1, (order.count + columns - 1) / columns)
+        return CGFloat(rows) * cardHeight + CGFloat(max(0, rows - 1)) * spacing
+    }
+
+    private func cardWidth() -> CGFloat {
+        guard bounds.width > 0 else { return 117 }
+        return (bounds.width - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+    }
+
+    private func frameForSlot(_ index: Int) -> NSRect {
+        let w = cardWidth()
+        let row = index / columns
+        let col = index % columns
+        return NSRect(
+            x: CGFloat(col) * (w + spacing),
+            y: CGFloat(row) * (cardHeight + spacing),
+            width: w,
+            height: cardHeight
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        for (idx, item) in order.enumerated() {
+            guard let card = cardsByItem[item], card !== draggedCard else { continue }
+            card.frame = frameForSlot(idx)
+        }
+    }
+
+    private func handleMouseDown(card: PrefOptionCard, event: NSEvent) {
+        draggedCard = card
+        dragStartPoint = convert(event.locationInWindow, from: nil)
+        dragStartOrigin = card.frame.origin
+        didDrag = false
+    }
+
+    private func handleMouseDragged(card: PrefOptionCard, event: NSEvent) {
+        guard card === draggedCard else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let dx = pt.x - dragStartPoint.x
+        let dy = pt.y - dragStartPoint.y
+
+        if !didDrag {
+            guard hypot(dx, dy) > 5 else { return }
+            didDrag = true
+            addSubview(card, positioned: .above, relativeTo: nil)
+            card.setDragging(true)
+            if !dragCursorPushed {
+                NSCursor.closedHand.push()
+                dragCursorPushed = true
+            }
+        }
+
+        let w = cardWidth()
+        let clampedX = max(-10, min(bounds.width - w + 10, dragStartOrigin.x + dx))
+        let clampedY = max(-10, min(bounds.height - cardHeight + 10, dragStartOrigin.y + dy))
+        card.frame = NSRect(x: clampedX, y: clampedY, width: w, height: cardHeight)
+
+        let midX = card.frame.midX
+        let midY = card.frame.midY
+        let rows = max(1, (order.count + columns - 1) / columns)
+        let col = max(0, min(columns - 1, Int(floor(midX / (w + spacing)))))
+        let row = max(0, min(rows - 1, Int(floor(midY / (cardHeight + spacing)))))
+        let targetIdx = max(0, min(order.count - 1, row * columns + col))
+
+        if let currentIdx = order.firstIndex(of: card.item), currentIdx != targetIdx {
+            order.remove(at: currentIdx)
+            order.insert(card.item, at: targetIdx)
+
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                for (idx, item) in order.enumerated() {
+                    guard let other = cardsByItem[item], other !== card else { continue }
+                    other.animator().frame = frameForSlot(idx)
+                }
+            }
+            onReorder?(order)
+        }
+    }
+
+    private func handleMouseUp(card: PrefOptionCard, event: NSEvent) {
+        guard card === draggedCard else { return }
+        let wasDrag = didDrag
+        draggedCard = nil
+        didDrag = false
+
+        if dragCursorPushed {
+            NSCursor.pop()
+            dragCursorPushed = false
+        }
+
+        if wasDrag {
+            card.setDragging(false)
+            if let finalIdx = order.firstIndex(of: card.item) {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.16
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    card.animator().frame = frameForSlot(finalIdx)
+                }
+            }
+        } else {
+            let localPt = card.convert(event.locationInWindow, from: nil)
+            if card.bounds.contains(localPt) {
+                card.onToggle?()
+            }
+        }
     }
 }
 
@@ -1617,10 +2313,10 @@ final class IconChoiceTile: NSView {
     private func updateColors() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if isSelected {
-            layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(isDark ? 0.22 : 0.11).cgColor
+            layer?.backgroundColor = Theme.accent.withAlphaComponent(isDark ? 0.22 : 0.11).cgColor
             layer?.borderWidth = 1.2
-            layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.75).cgColor
-            iconView.contentTintColor = .systemBlue
+            layer?.borderColor = Theme.accent.withAlphaComponent(0.75).cgColor
+            iconView.contentTintColor = Theme.accent
         } else {
             let bgAlpha: CGFloat = isDark ? (isHovered ? 0.10 : 0.06) : (isHovered ? 0.065 : 0.038)
             layer?.backgroundColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha).cgColor
@@ -1668,36 +2364,340 @@ final class IconChoiceTile: NSView {
     }
 }
 
+private final class GitHubStarCard: NSView {
+    static let repoURL = URL(string: "https://github.com/lefinite/Vela")!
+    static let repoDisplay = "github.com/lefinite/Vela"
+
+    var onOpen: (() -> Void)?
+    private let logoView = NSImageView()
+    private let repoLabel = NSTextField(labelWithString: GitHubStarCard.repoDisplay)
+    private let starPill = NSView()
+    private let starIcon = NSImageView()
+    private let starLabel = NSTextField(labelWithString: "Star")
+    private var isHovered = false
+    private var cursorPushed = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        toolTip = "前往 GitHub 点个 Star"
+
+        logoView.image = Self.makeGitHubIcon(pointSize: 16)
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(logoView)
+
+        repoLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        repoLabel.lineBreakMode = .byTruncatingMiddle
+        repoLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(repoLabel)
+
+        starPill.wantsLayer = true
+        starPill.layer?.cornerRadius = 12
+        starPill.layer?.borderWidth = 0.5
+        starPill.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(starPill)
+
+        starIcon.image = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+        starIcon.contentTintColor = Theme.accent
+        starIcon.translatesAutoresizingMaskIntoConstraints = false
+        starPill.addSubview(starIcon)
+
+        starLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        starLabel.textColor = Theme.accent
+        starLabel.translatesAutoresizingMaskIntoConstraints = false
+        starPill.addSubview(starLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 44),
+
+            logoView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
+            logoView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            logoView.widthAnchor.constraint(equalToConstant: 16),
+            logoView.heightAnchor.constraint(equalToConstant: 16),
+
+            repoLabel.leadingAnchor.constraint(equalTo: logoView.trailingAnchor, constant: 9),
+            repoLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            repoLabel.trailingAnchor.constraint(lessThanOrEqualTo: starPill.leadingAnchor, constant: -10),
+
+            starPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            starPill.centerYAnchor.constraint(equalTo: centerYAnchor),
+            starPill.heightAnchor.constraint(equalToConstant: 24),
+
+            starIcon.leadingAnchor.constraint(equalTo: starPill.leadingAnchor, constant: 9),
+            starIcon.centerYAnchor.constraint(equalTo: starPill.centerYAnchor),
+
+            starLabel.leadingAnchor.constraint(equalTo: starIcon.trailingAnchor, constant: 4),
+            starLabel.trailingAnchor.constraint(equalTo: starPill.trailingAnchor, constant: -10),
+            starLabel.centerYAnchor.constraint(equalTo: starPill.centerYAnchor),
+        ])
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("不支持") }
+
+    func updateColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let bgAlpha: CGFloat = isDark ? (isHovered ? 0.10 : 0.06) : (isHovered ? 0.065 : 0.038)
+        layer?.backgroundColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(bgAlpha).cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(isDark ? (isHovered ? 0.18 : 0.11) : (isHovered ? 0.14 : 0.08)).cgColor
+
+        logoView.contentTintColor = isHovered ? .labelColor : .secondaryLabelColor
+        repoLabel.textColor = .labelColor
+        toolTip = L10n.t("前往 GitHub 点个 Star", "Star on GitHub")
+
+        starIcon.contentTintColor = Theme.accent
+        starLabel.textColor = Theme.accent
+        let pillBgAlpha: CGFloat = isDark ? (isHovered ? 0.24 : 0.15) : (isHovered ? 0.18 : 0.11)
+        starPill.layer?.backgroundColor = Theme.accent.withAlphaComponent(pillBgAlpha).cgColor
+        starPill.layer?.borderColor = Theme.accent.withAlphaComponent(isHovered ? 0.55 : 0.30).cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeAlways],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateColors()
+        if !cursorPushed { NSCursor.pointingHand.push(); cursorPushed = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateColors()
+        if cursorPushed { NSCursor.pop(); cursorPushed = false }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            isHovered = false
+            if cursorPushed { NSCursor.pop(); cursorPushed = false }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onOpen?()
+    }
+
+    private static func makeGitHubIcon(pointSize: CGFloat = 16) -> NSImage {
+        let size = NSSize(width: pointSize, height: pointSize)
+        let img = NSImage(size: size, flipped: true) { _ in
+            let s = pointSize / 16.0
+            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: x * s, y: y * s) }
+            let p = NSBezierPath()
+            p.move(to: pt(8, 0))
+            p.curve(to: pt(16, 8), controlPoint1: pt(12.42, 0), controlPoint2: pt(16, 3.58))
+            p.curve(to: pt(10.55, 15.59), controlPoint1: pt(16, 11.44), controlPoint2: pt(13.81, 14.49))
+            p.curve(to: pt(10.0, 15.21), controlPoint1: pt(10.15, 15.67), controlPoint2: pt(10.0, 15.42))
+            p.curve(to: pt(10.01, 13.01), controlPoint1: pt(10.0, 14.94), controlPoint2: pt(10.01, 14.08))
+            p.curve(to: pt(9.47, 11.53), controlPoint1: pt(10.01, 12.26), controlPoint2: pt(9.76, 11.78))
+            p.curve(to: pt(13.12, 7.58), controlPoint1: pt(11.25, 11.33), controlPoint2: pt(13.12, 10.65))
+            p.curve(to: pt(12.30, 5.43), controlPoint1: pt(13.12, 6.70), controlPoint2: pt(12.81, 5.99))
+            p.curve(to: pt(12.22, 3.31), controlPoint1: pt(12.38, 5.23), controlPoint2: pt(12.66, 4.41))
+            p.curve(to: pt(10.02, 4.13), controlPoint1: pt(12.22, 3.31), controlPoint2: pt(11.55, 3.09))
+            p.curve(to: pt(8.02, 3.86), controlPoint1: pt(9.38, 3.95), controlPoint2: pt(8.70, 3.86))
+            p.curve(to: pt(6.02, 4.13), controlPoint1: pt(7.34, 3.86), controlPoint2: pt(6.66, 3.95))
+            p.curve(to: pt(3.82, 3.31), controlPoint1: pt(4.49, 3.10), controlPoint2: pt(3.82, 3.31))
+            p.curve(to: pt(3.74, 5.43), controlPoint1: pt(3.38, 4.41), controlPoint2: pt(3.66, 5.23))
+            p.curve(to: pt(2.92, 7.58), controlPoint1: pt(3.23, 5.99), controlPoint2: pt(2.92, 6.71))
+            p.curve(to: pt(6.56, 11.53), controlPoint1: pt(2.92, 10.64), controlPoint2: pt(4.78, 11.33))
+            p.curve(to: pt(6.05, 12.60), controlPoint1: pt(6.33, 11.73), controlPoint2: pt(6.12, 12.08))
+            p.curve(to: pt(3.72, 11.94), controlPoint1: pt(5.59, 12.81), controlPoint2: pt(4.44, 13.15))
+            p.curve(to: pt(2.49, 11.12), controlPoint1: pt(3.57, 11.70), controlPoint2: pt(3.12, 11.11))
+            p.curve(to: pt(2.50, 11.65), controlPoint1: pt(1.82, 11.13), controlPoint2: pt(2.22, 11.50))
+            p.curve(to: pt(3.32, 12.78), controlPoint1: pt(2.84, 11.84), controlPoint2: pt(3.23, 12.55))
+            p.curve(to: pt(6.01, 13.72), controlPoint1: pt(3.48, 13.23), controlPoint2: pt(4.00, 14.09))
+            p.curve(to: pt(6.02, 15.21), controlPoint1: pt(6.01, 14.39), controlPoint2: pt(6.02, 15.02))
+            p.curve(to: pt(5.47, 15.59), controlPoint1: pt(6.02, 15.42), controlPoint2: pt(5.87, 15.66))
+            p.curve(to: pt(0, 8), controlPoint1: pt(2.19, 14.49), controlPoint2: pt(0, 11.44))
+            p.curve(to: pt(8, 0), controlPoint1: pt(0, 3.58), controlPoint2: pt(3.58, 0))
+            p.close()
+            NSColor.black.setFill()
+            p.fill()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+}
+
+private final class AccentColorDot: NSView {
+    let presetHex: String?
+    var onClick: (() -> Void)?
+    private var isSelected = false
+    private var isHovered = false
+    private var cursorPushed = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var intrinsicContentSize: NSSize { NSSize(width: 22, height: 22) }
+
+    init(presetHex: String?, tooltip: String) {
+        self.presetHex = presetHex
+        super.init(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = tooltip
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 22),
+            heightAnchor.constraint(equalToConstant: 22),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("不支持") }
+
+    func setSelected(_ on: Bool) {
+        isSelected = on
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let dotR: CGFloat = isSelected ? 7.0 : (isHovered ? 8.2 : 7.6)
+
+        if let hex = presetHex, let color = Theme.color(fromHex: hex) {
+            if isSelected {
+                ctx.setStrokeColor(color.cgColor)
+                ctx.setLineWidth(1.6)
+                ctx.strokeEllipse(in: CGRect(x: center.x - 9.8, y: center.y - 9.8, width: 19.6, height: 19.6))
+            }
+            ctx.setFillColor(color.cgColor)
+            ctx.fillEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
+        } else {
+            // 自定义色轮圆点: 极简彩色色环, 选中时外环高亮并内嵌当前自定义色
+            if isSelected {
+                ctx.setStrokeColor(Theme.accent.cgColor)
+                ctx.setLineWidth(1.6)
+                ctx.strokeEllipse(in: CGRect(x: center.x - 9.8, y: center.y - 9.8, width: 19.6, height: 19.6))
+            }
+            let r = isSelected ? 7.4 : (isHovered ? 8.2 : 7.6)
+            let segments = 60
+            for i in 0..<segments {
+                let a0 = CGFloat(i) / CGFloat(segments) * CGFloat.pi * 2
+                let a1 = CGFloat(i + 1) / CGFloat(segments) * CGFloat.pi * 2 + 0.02
+                let hue = CGFloat(i) / CGFloat(segments)
+                let segColor = NSColor(calibratedHue: hue, saturation: 0.88, brightness: 0.96, alpha: 1.0)
+                ctx.beginPath()
+                ctx.move(to: center)
+                ctx.addArc(center: center, radius: r, startAngle: a0, endAngle: a1, clockwise: false)
+                ctx.closePath()
+                ctx.setFillColor(segColor.cgColor)
+                ctx.fillPath()
+            }
+            if isSelected {
+                let innerR: CGFloat = 4.2
+                ctx.setFillColor(Theme.accent.cgColor)
+                ctx.fillEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2))
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.strokeEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2))
+            }
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeAlways],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+        if !cursorPushed { NSCursor.pointingHand.push(); cursorPushed = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+        if cursorPushed { NSCursor.pop(); cursorPushed = false }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            isHovered = false
+            if cursorPushed { NSCursor.pop(); cursorPushed = false }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+}
+
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
-    var onChange: ((_ showIcon: Bool, _ iconSymbol: String, _ showNetSpeed: Bool) -> Void)?
+    var onChange: ((MenuBarOptions) -> Void)?
+    var onAppearanceChange: ((_ languageChanged: Bool) -> Void)?
     var onClose: (() -> Void)?
 
-    private var showIcon: Bool
-    private var iconSymbol: String
-    private var showNetSpeed: Bool
+    private var options: MenuBarOptions
+    private let headerTitle = NSTextField(labelWithString: "")
+    private let loginLabel = NSTextField(labelWithString: "")
+    private let langLabel = NSTextField(labelWithString: "")
+    private let langControl = NSSegmentedControl(labels: ["", "", ""], trackingMode: .selectOne, target: nil, action: nil)
+    private let accentLabel = NSTextField(labelWithString: "")
+    private var colorDots: [AccentColorDot] = []
+    private var customColorDot: AccentColorDot!
+    private let secLabel = NSTextField(labelWithString: "")
+    private let iconSecLabel = NSTextField(labelWithString: "")
     private let previewBar = PrefPreviewBar()
     private let previewImageView = NSImageView()
+    private let cardGrid = MenuBarCardGrid()
     private let iconCardPreview = NSImageView()
     private var iconCard: PrefOptionCard!
     private var netCard: PrefOptionCard!
+    private var memCard: PrefOptionCard!
+    private var cpuCard: PrefOptionCard!
+    private var gpuCard: PrefOptionCard!
     private var iconTiles: [IconChoiceTile] = []
     private let launchAtLoginSwitch = NSSwitch()
+    private let githubCard = GitHubStarCard()
 
     private static var loginPlistURL: URL {
         URL(fileURLWithPath: Probe.laDir + "/\(Probe.selfBundleID).plist")
     }
 
-    init(showIcon: Bool, iconSymbol: String, showNetSpeed: Bool) {
-        self.showIcon = showIcon
-        self.iconSymbol = iconSymbol
-        self.showNetSpeed = showNetSpeed
+    init(options: MenuBarOptions) {
+        self.options = options
         let w = PrefsWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 368),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 598),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        w.title = "偏好设置"
+        w.title = L10n.t("偏好设置", "Preferences")
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         if #available(macOS 11.0, *) {
@@ -1721,7 +2721,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("不支持") }
 
     private func buildUI(in w: NSWindow) {
-        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 420, height: 368))
+        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 420, height: 598))
         root.material = .popover
         root.blendingMode = .behindWindow
         root.state = .active
@@ -1746,7 +2746,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         brandIcon.translatesAutoresizingMaskIntoConstraints = false
         titleGroup.addArrangedSubview(brandIcon)
 
-        let headerTitle = NSTextField(labelWithString: "偏好设置")
         headerTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         headerTitle.textColor = .labelColor
         headerTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -1758,7 +2757,6 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         root.addSubview(headerDivider)
 
         // ---- 开机自启 ----
-        let loginLabel = NSTextField(labelWithString: "开机自动启动")
         loginLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         loginLabel.textColor = .labelColor
         loginLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1773,13 +2771,50 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         launchAtLoginSwitch.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(launchAtLoginSwitch)
 
+        // ---- 语言 ----
+        langLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        langLabel.textColor = .labelColor
+        langLabel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(langLabel)
+
+        langControl.controlSize = .small
+        langControl.segmentStyle = .rounded
+        langControl.focusRingType = .none
+        langControl.refusesFirstResponder = true
+        langControl.target = self
+        langControl.action = #selector(changeLanguage)
+        langControl.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(langControl)
+
+        // ---- 主题色 (5 个推荐色 + 1 个自定义彩色圆点) ----
+        accentLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        accentLabel.textColor = .labelColor
+        accentLabel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(accentLabel)
+
+        let colorStack = NSStackView()
+        colorStack.orientation = .horizontal
+        colorStack.alignment = .centerY
+        colorStack.spacing = 8
+        colorStack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(colorStack)
+
+        for preset in Theme.presets {
+            let dot = AccentColorDot(presetHex: preset.hex, tooltip: L10n.t(preset.zh, preset.en))
+            dot.onClick = { [weak self] in self?.selectPresetColor(preset.hex) }
+            colorDots.append(dot)
+            colorStack.addArrangedSubview(dot)
+        }
+        customColorDot = AccentColorDot(presetHex: nil, tooltip: L10n.t("自定义颜色…", "Custom Color…"))
+        customColorDot.onClick = { [weak self] in self?.openCustomColorPanel() }
+        colorStack.addArrangedSubview(customColorDot)
+
         let sep = NSBox()
         sep.boxType = .separator
         sep.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sep)
 
         // ---- 菜单栏显示 ----
-        let secLabel = NSTextField(labelWithString: "菜单栏显示")
         secLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         secLabel.textColor = .secondaryLabelColor
         secLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1811,24 +2846,65 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         mockSearch.translatesAutoresizingMaskIntoConstraints = false
         previewBar.addSubview(mockSearch)
 
-        // 选项卡片 1: 应用图标
-        iconCardPreview.contentTintColor = .labelColor
-        iconCard = PrefOptionCard(title: "应用图标", preview: iconCardPreview)
-        iconCard.onToggle = { [weak self] in self?.toggleIcon() }
-        root.addSubview(iconCard)
+        // 统一等宽 3 列选项卡片 (点击开关, 拖拽实时排序)
+        let sampleMetrics = SystemMetrics(tx: 2.5 * 1024, rx: 7.7 * 1024,
+                                          memPercent: 45, cpuPercent: 29, gpuPercent: 8)
 
-        // 选项卡片 2: 实时网速
+        iconCardPreview.contentTintColor = .labelColor
+        iconCard = PrefOptionCard(item: .icon, title: L10n.t("应用图标", "App Icon"), preview: iconCardPreview)
+        iconCard.onToggle = { [weak self] in self?.toggleOption(\.showIcon) }
+
         let netPreview = NSImageView()
-        netPreview.image = NetSpeedMonitor.makeMenuBarImage(showIcon: false, iconSymbol: iconSymbol,
-                                                            showNetSpeed: true,
-                                                            tx: 2.5 * 1024, rx: 7.7 * 1024)
+        netPreview.image = NetSpeedMonitor.makeMenuBarImage(
+            options: MenuBarOptions(showIcon: false, iconSymbol: options.iconSymbol,
+                                    showNetSpeed: true, showMemory: false, showCPU: false, showGPU: false),
+            metrics: sampleMetrics
+        )
         netPreview.contentTintColor = .labelColor
-        netCard = PrefOptionCard(title: "实时网速", preview: netPreview)
-        netCard.onToggle = { [weak self] in self?.toggleNetSpeed() }
-        root.addSubview(netCard)
+        netCard = PrefOptionCard(item: .netSpeed, title: L10n.t("实时网速", "Network Speed"), preview: netPreview)
+        netCard.onToggle = { [weak self] in self?.toggleOption(\.showNetSpeed) }
+
+        let memPreview = NSImageView()
+        memPreview.image = NetSpeedMonitor.makeMenuBarImage(
+            options: MenuBarOptions(showIcon: false, iconSymbol: options.iconSymbol,
+                                    showNetSpeed: false, showMemory: true, showCPU: false, showGPU: false),
+            metrics: sampleMetrics
+        )
+        memPreview.contentTintColor = .labelColor
+        memCard = PrefOptionCard(item: .memory, title: L10n.t("内存占比", "Memory"), preview: memPreview)
+        memCard.onToggle = { [weak self] in self?.toggleOption(\.showMemory) }
+
+        let cpuPreview = NSImageView()
+        cpuPreview.image = NetSpeedMonitor.makeMenuBarImage(
+            options: MenuBarOptions(showIcon: false, iconSymbol: options.iconSymbol,
+                                    showNetSpeed: false, showMemory: false, showCPU: true, showGPU: false),
+            metrics: sampleMetrics
+        )
+        cpuPreview.contentTintColor = .labelColor
+        cpuCard = PrefOptionCard(item: .cpu, title: L10n.t("CPU 占比", "CPU"), preview: cpuPreview)
+        cpuCard.onToggle = { [weak self] in self?.toggleOption(\.showCPU) }
+
+        let gpuPreview = NSImageView()
+        gpuPreview.image = NetSpeedMonitor.makeMenuBarImage(
+            options: MenuBarOptions(showIcon: false, iconSymbol: options.iconSymbol,
+                                    showNetSpeed: false, showMemory: false, showCPU: false, showGPU: true),
+            metrics: sampleMetrics
+        )
+        gpuPreview.contentTintColor = .labelColor
+        gpuCard = PrefOptionCard(item: .gpu, title: L10n.t("GPU 占比", "GPU"), preview: gpuPreview)
+        gpuCard.onToggle = { [weak self] in self?.toggleOption(\.showGPU) }
+
+        cardGrid.translatesAutoresizingMaskIntoConstraints = false
+        cardGrid.configure(cards: [iconCard, netCard, memCard, cpuCard, gpuCard], order: options.order)
+        cardGrid.onReorder = { [weak self] newOrder in
+            guard let self else { return }
+            self.options.order = newOrder
+            self.refreshUI()
+            self.onChange?(self.options)
+        }
+        root.addSubview(cardGrid)
 
         // ---- 图标样式 ----
-        let iconSecLabel = NSTextField(labelWithString: "图标样式")
         iconSecLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         iconSecLabel.textColor = .secondaryLabelColor
         iconSecLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1842,11 +2918,22 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         root.addSubview(iconStack)
 
         for choice in NetSpeedMonitor.iconChoices {
-            let tile = IconChoiceTile(symbol: choice.symbol, tooltip: choice.name)
+            let tile = IconChoiceTile(symbol: choice.symbol, tooltip: L10n.t(choice.zh, choice.en))
             tile.onSelect = { [weak self] sym in self?.selectIconSymbol(sym) }
             iconTiles.append(tile)
             iconStack.addArrangedSubview(tile)
         }
+
+        // ---- GitHub 开源地址与 Star ----
+        let bottomSep = NSBox()
+        bottomSep.boxType = .separator
+        bottomSep.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(bottomSep)
+
+        githubCard.onOpen = {
+            NSWorkspace.shared.open(GitHubStarCard.repoURL)
+        }
+        root.addSubview(githubCard)
 
         NSLayoutConstraint.activate([
             headerBar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -1867,7 +2954,19 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             launchAtLoginSwitch.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             launchAtLoginSwitch.centerYAnchor.constraint(equalTo: loginLabel.centerYAnchor),
 
-            sep.topAnchor.constraint(equalTo: loginLabel.bottomAnchor, constant: 14),
+            langLabel.topAnchor.constraint(equalTo: loginLabel.bottomAnchor, constant: 18),
+            langLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+
+            langControl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            langControl.centerYAnchor.constraint(equalTo: langLabel.centerYAnchor),
+
+            accentLabel.topAnchor.constraint(equalTo: langLabel.bottomAnchor, constant: 18),
+            accentLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+
+            colorStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            colorStack.centerYAnchor.constraint(equalTo: accentLabel.centerYAnchor),
+
+            sep.topAnchor.constraint(equalTo: accentLabel.bottomAnchor, constant: 16),
             sep.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             sep.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
 
@@ -1891,56 +2990,122 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
             previewImageView.trailingAnchor.constraint(equalTo: mockWifi.leadingAnchor, constant: -10),
             previewImageView.centerYAnchor.constraint(equalTo: previewBar.centerYAnchor),
 
-            iconCard.topAnchor.constraint(equalTo: previewBar.bottomAnchor, constant: 12),
-            iconCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            cardGrid.topAnchor.constraint(equalTo: previewBar.bottomAnchor, constant: 12),
+            cardGrid.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            cardGrid.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+            cardGrid.heightAnchor.constraint(equalToConstant: cardGrid.preferredHeight),
 
-            netCard.topAnchor.constraint(equalTo: previewBar.bottomAnchor, constant: 12),
-            netCard.leadingAnchor.constraint(equalTo: iconCard.trailingAnchor, constant: 12),
-            netCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
-            netCard.widthAnchor.constraint(equalTo: iconCard.widthAnchor),
-
-            iconSecLabel.topAnchor.constraint(equalTo: iconCard.bottomAnchor, constant: 18),
+            iconSecLabel.topAnchor.constraint(equalTo: cardGrid.bottomAnchor, constant: 16),
             iconSecLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
 
             iconStack.topAnchor.constraint(equalTo: iconSecLabel.bottomAnchor, constant: 8),
             iconStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             iconStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            bottomSep.topAnchor.constraint(equalTo: iconStack.bottomAnchor, constant: 16),
+            bottomSep.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            bottomSep.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            githubCard.topAnchor.constraint(equalTo: bottomSep.bottomAnchor, constant: 14),
+            githubCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            githubCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
         ])
         w.initialFirstResponder = nil
     }
 
-    private func toggleIcon() {
-        if showIcon && !showNetSpeed { return }
-        showIcon.toggle()
+    private func toggleOption(_ keyPath: WritableKeyPath<MenuBarOptions, Bool>) {
+        if options[keyPath: keyPath] && options.enabledCount <= 1 { return }
+        options[keyPath: keyPath].toggle()
         refreshUI()
-        onChange?(showIcon, iconSymbol, showNetSpeed)
-    }
-
-    private func toggleNetSpeed() {
-        if showNetSpeed && !showIcon { return }
-        showNetSpeed.toggle()
-        refreshUI()
-        onChange?(showIcon, iconSymbol, showNetSpeed)
+        onChange?(options)
     }
 
     private func selectIconSymbol(_ sym: String) {
-        iconSymbol = sym
-        if !showIcon { showIcon = true } // 选了新图标时顺手开启图标显示
+        options.iconSymbol = sym
+        if !options.showIcon { options.showIcon = true } // 选了新图标时顺手开启图标显示
         refreshUI()
-        onChange?(showIcon, iconSymbol, showNetSpeed)
+        onChange?(options)
+    }
+
+    private func selectPresetColor(_ hex: String) {
+        Theme.accentHex = hex
+        if NSColorPanel.shared.isVisible {
+            NSColorPanel.shared.color = Theme.accent
+        }
+        refreshUI()
+        onAppearanceChange?(false)
+    }
+
+    private func openCustomColorPanel() {
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.color = Theme.accent
+        panel.setTarget(self)
+        panel.setAction(#selector(colorPanelChanged(_:)))
+        panel.orderFront(nil)
+    }
+
+    @objc private func colorPanelChanged(_ sender: NSColorPanel) {
+        Theme.setAccent(color: sender.color)
+        refreshUI()
+        onAppearanceChange?(false)
+    }
+
+    @objc private func changeLanguage() {
+        let langs = AppLanguage.allCases
+        let idx = langControl.selectedSegment
+        guard idx >= 0 && idx < langs.count else { return }
+        L10n.language = langs[idx]
+        refreshUI()
+        onAppearanceChange?(true)
     }
 
     private func refreshUI() {
-        previewBar.updateColors()
-        iconCardPreview.image = NetSpeedMonitor.resolveIcon(symbol: iconSymbol, pointSize: 20, weight: .regular)
-        iconCard.setSelected(showIcon)
-        netCard.setSelected(showNetSpeed)
-        for tile in iconTiles {
-            tile.setSelected(tile.symbol == iconSymbol)
+        window?.title = L10n.t("偏好设置", "Preferences")
+        headerTitle.stringValue = L10n.t("偏好设置", "Preferences")
+        loginLabel.stringValue = L10n.t("开机自动启动", "Launch at Login")
+        langLabel.stringValue = L10n.t("语言", "Language")
+        langControl.setLabel(L10n.t("跟随系统", "System"), forSegment: 0)
+        langControl.setLabel("中文", forSegment: 1)
+        langControl.setLabel("English", forSegment: 2)
+        langControl.selectedSegment = AppLanguage.allCases.firstIndex(of: L10n.language) ?? 0
+        accentLabel.stringValue = L10n.t("主题色", "Accent Color")
+        secLabel.stringValue = L10n.t("菜单栏显示", "Menu Bar")
+        iconSecLabel.stringValue = L10n.t("图标样式", "Icon Style")
+
+        iconCard.setTitle(L10n.t("应用图标", "App Icon"))
+        netCard.setTitle(L10n.t("实时网速", "Network Speed"))
+        memCard.setTitle(L10n.t("内存占比", "Memory"))
+        cpuCard.setTitle(L10n.t("CPU 占比", "CPU"))
+        gpuCard.setTitle(L10n.t("GPU 占比", "GPU"))
+
+        let curHex = Theme.accentHex.uppercased()
+        for (dot, preset) in zip(colorDots, Theme.presets) {
+            dot.toolTip = L10n.t(preset.zh, preset.en)
+            dot.setSelected(preset.hex.uppercased() == curHex)
         }
-        let img = NetSpeedMonitor.makeMenuBarImage(showIcon: showIcon, iconSymbol: iconSymbol,
-                                                   showNetSpeed: showNetSpeed,
-                                                   tx: 4.1 * 1024, rx: 7.7 * 1024)
+        customColorDot.toolTip = L10n.t("自定义颜色…", "Custom Color…")
+        customColorDot.setSelected(Theme.isCustomColor)
+
+        for (tile, choice) in zip(iconTiles, NetSpeedMonitor.iconChoices) {
+            tile.toolTip = L10n.t(choice.zh, choice.en)
+            tile.setSelected(tile.symbol == options.iconSymbol)
+        }
+
+        previewBar.updateColors()
+        githubCard.updateColors()
+        iconCardPreview.image = NetSpeedMonitor.resolveIcon(symbol: options.iconSymbol, pointSize: 20, weight: .regular)
+        iconCard.setSelected(options.showIcon)
+        netCard.setSelected(options.showNetSpeed)
+        memCard.setSelected(options.showMemory)
+        cpuCard.setSelected(options.showCPU)
+        gpuCard.setSelected(options.showGPU)
+        let img = NetSpeedMonitor.makeMenuBarImage(
+            options: options,
+            metrics: SystemMetrics(tx: 4.1 * 1024, rx: 7.7 * 1024,
+                                   memPercent: 45, cpuPercent: 29, gpuPercent: 8)
+        )
         previewImageView.image = img
         previewImageView.contentTintColor = .labelColor
     }
@@ -1954,8 +3119,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func toggleLaunchAtLogin() {
         let on = launchAtLoginSwitch.state == .on
-        // 清理遗留的手动 LaunchAgent plist, 避免系统设置「允许在后台」出现黑终端图标
-        try? FileManager.default.removeItem(atPath: Probe.laDir + "/com.zhaoxuping.svcbar.plist")
+        // 清理遗留的手动 LaunchAgent plist, 避免系统设置「允许在后台」出现重复项
         try? FileManager.default.removeItem(at: Self.loginPlistURL)
 
         if #available(macOS 13.0, *) {
@@ -1986,6 +3150,11 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if NSColorPanel.sharedColorPanelExists {
+            NSColorPanel.shared.setTarget(nil)
+            NSColorPanel.shared.setAction(nil)
+            NSColorPanel.shared.close()
+        }
         onClose?()
     }
 }
@@ -1999,22 +3168,18 @@ enum Probe {
     static var gui: String { "gui/\(uid)" }
     static let laDir = NSHomeDirectory() + "/Library/LaunchAgents"
 
-    static var nicknameURL: URL {
-        Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("程序名称.txt")
-    }
+    private static let nicknamesPrefKey = "customProcessNicknames"
 
     static func loadNicknames() -> [(key: String, name: String)] {
-        guard let text = try? String(contentsOf: nicknameURL, encoding: .utf8) else { return [] }
-        var list: [(String, String)] = []
-        for line in text.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if t.isEmpty || t.hasPrefix("#") { continue }
-            guard let r = t.range(of: "=") else { continue }
-            let key = t[..<r.lowerBound].trimmingCharacters(in: .whitespaces).lowercased()
-            let name = t[r.upperBound...].trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty && !name.isEmpty { list.append((key, name)) }
+        guard let dict = UserDefaults.standard.dictionary(forKey: nicknamesPrefKey) as? [String: String] else {
+            return []
         }
-        return list.sorted { $0.0.count > $1.0.count }
+        return dict.compactMap { rawKey, rawName in
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!key.isEmpty && !name.isEmpty) ? (key, name) : nil
+        }
+        .sorted { $0.0.count > $1.0.count }
     }
 
     static func nicknameMatch(from haystack: String, _ dict: [(key: String, name: String)]) -> (key: String, name: String)? {
@@ -2022,49 +3187,21 @@ enum Probe {
     }
 
     static func saveNickname(key rawKey: String, name rawName: String) {
-        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !name.isEmpty else { return }
 
-        let targetLower = key.lowercased()
-        let existing = (try? String(contentsOf: nicknameURL, encoding: .utf8)) ?? ""
-        var lines = existing.components(separatedBy: "\n")
-        if lines.last == "" { lines.removeLast() }
-
-        var replaced = false
-        for i in lines.indices {
-            let trimmed = lines[i].trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            guard let r = trimmed.range(of: "=") else { continue }
-            let k = trimmed[..<r.lowerBound].trimmingCharacters(in: .whitespaces).lowercased()
-            if k == targetLower {
-                lines[i] = "\(key) = \(name)"
-                replaced = true
-                break
-            }
-        }
-        if !replaced {
-            lines.append("\(key) = \(name)")
-        }
-        let out = lines.joined(separator: "\n") + "\n"
-        try? out.write(to: nicknameURL, atomically: true, encoding: .utf8)
+        var dict = (UserDefaults.standard.dictionary(forKey: nicknamesPrefKey) as? [String: String]) ?? [:]
+        dict[key] = name
+        UserDefaults.standard.set(dict, forKey: nicknamesPrefKey)
     }
 
     static func removeNickname(key rawKey: String) {
         let targetLower = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !targetLower.isEmpty,
-              let existing = try? String(contentsOf: nicknameURL, encoding: .utf8) else { return }
-        var lines = existing.components(separatedBy: "\n")
-        if lines.last == "" { lines.removeLast() }
-        lines.removeAll { line in
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { return false }
-            guard let r = trimmed.range(of: "=") else { return false }
-            let k = trimmed[..<r.lowerBound].trimmingCharacters(in: .whitespaces).lowercased()
-            return k == targetLower
-        }
-        let out = lines.joined(separator: "\n") + "\n"
-        try? out.write(to: nicknameURL, atomically: true, encoding: .utf8)
+              var dict = UserDefaults.standard.dictionary(forKey: nicknamesPrefKey) as? [String: String] else { return }
+        dict.removeValue(forKey: targetLower)
+        UserDefaults.standard.set(dict, forKey: nicknamesPrefKey)
     }
 
     static func suggestedNicknameKey(for service: ServiceInfo) -> String {
@@ -2078,7 +3215,7 @@ enum Probe {
             return (bp as NSString).lastPathComponent
         }
         let argv = processArgs(service.pid) ?? service.cmd.split(separator: " ").map(String.init)
-        // 优先取用户路径里的「项目目录/脚本名」(如 "需求小王子/scripts/start-bridge.mjs"), 精准且稳定
+        // 优先取用户路径里的「项目目录/脚本名」(如 "my-app/scripts/server.mjs"), 精准且稳定
         for tok in argv.dropFirst() where !tok.hasPrefix("-") {
             if isUserPath(tok) {
                 let comps = (tok as NSString).pathComponents.filter { $0 != "/" }
@@ -2427,6 +3564,13 @@ enum Probe {
         if c.count == 3 { h = Int(c[0]) ?? 0; m = Int(c[1]) ?? 0 }
         else if c.count == 2 { m = Int(c[0]) ?? 0; sec = Int(c[1]) ?? 0 }
         var out: [String] = []
+        if L10n.isEnglish {
+            if days > 0 { out.append("\(days)d") }
+            if h > 0 { out.append("\(h)h") }
+            if out.isEmpty && m > 0 { out.append("\(m)m") }
+            if out.isEmpty { out.append("\(max(sec, 1))s") }
+            return out.joined(separator: " ")
+        }
         if days > 0 { out.append("\(days)天") }
         if h > 0 { out.append("\(h)小时") }
         if out.isEmpty && m > 0 { out.append("\(m)分钟") }
@@ -2448,7 +3592,27 @@ enum Probe {
         var comm: String
     }
 
-    static func scan() -> [ServiceInfo] {
+    struct RunningAppSnapshot {
+        var pid: pid_t
+        var bundleID: String?
+        var bundlePath: String
+        var localizedName: String?
+    }
+
+    static func snapshotRunningApps() -> [RunningAppSnapshot] {
+        NSWorkspace.shared.runningApplications.compactMap { app in
+            let p = app.processIdentifier
+            guard p > 0 else { return nil }
+            return RunningAppSnapshot(
+                pid: p,
+                bundleID: app.bundleIdentifier,
+                bundlePath: app.bundleURL?.path ?? "",
+                localizedName: app.localizedName
+            )
+        }
+    }
+
+    static func scan(runningApps: [RunningAppSnapshot]? = nil) -> [ServiceInfo] {
         let dict = loadNicknames()
         let laLabelToPlist = loadLaunchAgentLabels()
 
@@ -2458,11 +3622,11 @@ enum Probe {
         var appNameByPid: [pid_t: String] = [:]
         var appBundleByPid: [pid_t: String] = [:]
         var runningAppPids = Set<pid_t>()
-        for app in NSWorkspace.shared.runningApplications {
-            let p = app.processIdentifier
-            guard p > 0 else { continue }
-            let bp = app.bundleURL?.path ?? ""
-            if app.bundleIdentifier == selfBundleID {
+        let apps = runningApps ?? snapshotRunningApps()
+        for app in apps {
+            let p = app.pid
+            let bp = app.bundlePath
+            if app.bundleID == selfBundleID {
                 selfPids.insert(p)
                 continue
             }
@@ -2752,6 +3916,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static let showIconPrefKey = "showMenuBarIcon"
     private static let iconSymbolPrefKey = "menuBarIconSymbol"
     private static let showNetSpeedPrefKey = "showMenuBarNetSpeed"
+    private static let showMemoryPrefKey = "showMenuBarMemory"
+    private static let showCPUPrefKey = "showMenuBarCPU"
+    private static let showGPUPrefKey = "showMenuBarGPU"
+    private static let itemOrderPrefKey = "menuBarItemOrder"
 
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let popover = NSPopover()
@@ -2761,8 +3929,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var items: [ServiceInfo] = []
     var activeTab: ServiceCategory = .background
     var lastScan = Date.distantPast
-    var lastTx: Double = 0
-    var lastRx: Double = 0
+    var lastMetrics = SystemMetrics()
+    private var lastPopoverCloseUptime: TimeInterval = 0
+    private var scanGeneration: Int = 0
+    private var isScanning = false
+    private let scanQueue = DispatchQueue(label: "com.zhaoxuping.vela.scan", qos: .userInitiated)
 
     var showIcon: Bool {
         get {
@@ -2785,24 +3956,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         set { UserDefaults.standard.set(newValue, forKey: Self.showNetSpeedPrefKey) }
     }
 
+    var showMemory: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.showMemoryPrefKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.showMemoryPrefKey) }
+    }
+
+    var showCPU: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.showCPUPrefKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.showCPUPrefKey) }
+    }
+
+    var showGPU: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.showGPUPrefKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.showGPUPrefKey) }
+    }
+
+    var itemOrder: [MenuBarItem] {
+        get { MenuBarItem.normalizedOrder(UserDefaults.standard.stringArray(forKey: Self.itemOrderPrefKey)) }
+        set { UserDefaults.standard.set(newValue.map(\.rawValue), forKey: Self.itemOrderPrefKey) }
+    }
+
+    var menuBarOptions: MenuBarOptions {
+        get {
+            MenuBarOptions(
+                showIcon: showIcon,
+                iconSymbol: iconSymbol,
+                showNetSpeed: showNetSpeed,
+                showMemory: showMemory,
+                showCPU: showCPU,
+                showGPU: showGPU,
+                order: itemOrder
+            )
+        }
+        set {
+            showIcon = newValue.showIcon
+            iconSymbol = newValue.iconSymbol
+            showNetSpeed = newValue.showNetSpeed
+            showMemory = newValue.showMemory
+            showCPU = newValue.showCPU
+            showGPU = newValue.showGPU
+            itemOrder = newValue.order
+        }
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
         if let btn = statusItem.button {
             btn.action = #selector(togglePopover(_:))
             btn.target = self
+            btn.sendAction(on: [.leftMouseDown])
         }
 
-        netMonitor.onUpdate = { [weak self] tx, rx in
-            guard let self, self.showNetSpeed else { return }
-            self.lastTx = tx
-            self.lastRx = rx
+        netMonitor.onUpdate = { [weak self] metrics in
+            guard let self, self.menuBarOptions.needsMonitor else { return }
+            self.lastMetrics = metrics
             self.renderMenuBar()
         }
         applyMenuBarStyle()
 
         popover.contentViewController = contentVC
         popover.behavior = .transient
-        popover.animates = true
+        popover.animates = false
         popover.delegate = self
 
         contentVC.onCloseService = { [weak self] s in self?.performClose(s) }
@@ -2811,23 +4025,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         contentVC.onCopyServiceCmd = { [weak self] s in self?.performCopyCmd(s) }
         contentVC.onSelectTab = { [weak self] tab in self?.switchTab(tab) }
         contentVC.onOpenPreferences = { [weak self] in self?.openPreferences() }
-        contentVC.onRefresh = { [weak self] in self?.refreshAndRender(force: true) }
+        contentVC.onRefresh = { [weak self] in self?.triggerAsyncScan(force: true) }
         contentVC.onQuit = { NSApp.terminate(nil) }
+
+        // 启动时预加载视图并后台预热扫描, 确保首次点击菜单栏即可瞬间展开
+        _ = contentVC.view
+        triggerAsyncScan(force: true)
     }
 
     private func renderMenuBar() {
-        let img = NetSpeedMonitor.makeMenuBarImage(
-            showIcon: showIcon, iconSymbol: iconSymbol,
-            showNetSpeed: showNetSpeed, tx: lastTx, rx: lastRx
-        )
+        let img = NetSpeedMonitor.makeMenuBarImage(options: menuBarOptions, metrics: lastMetrics)
         statusItem.length = img.size.width
         statusItem.button?.image = img
     }
 
     private func applyMenuBarStyle() {
-        if !showIcon && !showNetSpeed { showIcon = true }
-        if showNetSpeed {
-            netMonitor.start()
+        if menuBarOptions.enabledCount == 0 { showIcon = true }
+        let opt = menuBarOptions
+        if opt.needsMonitor {
+            netMonitor.update(options: opt)
         } else {
             netMonitor.stop()
         }
@@ -2842,13 +4058,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             wc.window?.makeKeyAndOrderFront(nil)
             return
         }
-        let wc = PreferencesWindowController(showIcon: showIcon, iconSymbol: iconSymbol, showNetSpeed: showNetSpeed)
-        wc.onChange = { [weak self] icon, sym, net in
+        let wc = PreferencesWindowController(options: menuBarOptions)
+        wc.onChange = { [weak self] opt in
             guard let self else { return }
-            self.showIcon = icon
-            self.iconSymbol = sym
-            self.showNetSpeed = net
+            self.menuBarOptions = opt
             self.applyMenuBarStyle()
+        }
+        wc.onAppearanceChange = { [weak self] langChanged in
+            guard let self else { return }
+            if self.popover.isShown {
+                self.popover.contentSize = self.contentVC.update(allItems: self.items, activeTab: self.activeTab)
+            }
+            if langChanged {
+                self.triggerAsyncScan(force: true)
+            }
         }
         wc.onClose = { [weak self] in
             self?.prefsWC = nil
@@ -2864,14 +4087,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover.performClose(sender)
             return
         }
+        // 防止 .transient 模式下点击图标关闭后在同一 mouseDown 上被立即重新打开
+        if ProcessInfo.processInfo.systemUptime - lastPopoverCloseUptime < 0.15 {
+            return
+        }
         guard let btn = statusItem.button else { return }
-        refreshAndRender(force: false)
+        popover.contentSize = contentVC.update(allItems: items, activeTab: activeTab)
         popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        triggerAsyncScan(force: false)
     }
 
     func popoverDidClose(_ notification: Notification) {
+        lastPopoverCloseUptime = ProcessInfo.processInfo.systemUptime
         DetailTip.shared.hide()
+        ActionTip.shared.hide()
         contentVC.clearRows() // 关掉面板即释放行视图, 保持低内存占用
     }
 
@@ -2881,15 +4111,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentSize = contentVC.update(allItems: items, activeTab: activeTab)
     }
 
-    func refreshAndRender(force: Bool) {
-        if force || Date().timeIntervalSince(lastScan) > 1.0 {
-            items = Probe.scan()
-            lastScan = Date()
+    private func hasVisibleDiff(old: [ServiceInfo], new: [ServiceInfo], tab: ServiceCategory) -> Bool {
+        let a = old.filter { $0.category == tab }
+        let b = new.filter { $0.category == tab }
+        guard a.count == b.count else { return true }
+        for (x, y) in zip(a, b) {
+            if x.pid != y.pid || x.name != y.name || x.memText != y.memText
+                || x.ports != y.ports || x.childCount != y.childCount
+                || x.isLaunchd != y.isLaunchd || Int(x.cpu.rounded()) != Int(y.cpu.rounded()) {
+                return true
+            }
         }
-        popover.contentSize = contentVC.update(allItems: items, activeTab: activeTab)
+        return false
+    }
+
+    func triggerAsyncScan(force: Bool) {
+        if !force && (isScanning || Date().timeIntervalSince(lastScan) <= 1.0) {
+            return
+        }
+        scanGeneration += 1
+        let gen = scanGeneration
+        isScanning = true
+        let appSnapshot = Probe.snapshotRunningApps()
+        scanQueue.async { [weak self] in
+            let scanned = Probe.scan(runningApps: appSnapshot)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if gen == self.scanGeneration {
+                    self.isScanning = false
+                }
+                guard gen == self.scanGeneration else { return }
+                let oldItems = self.items
+                self.items = scanned
+                self.lastScan = Date()
+                if self.popover.isShown && self.hasVisibleDiff(old: oldItems, new: scanned, tab: self.activeTab) {
+                    self.popover.contentSize = self.contentVC.update(allItems: self.items, activeTab: self.activeTab)
+                }
+            }
+        }
     }
 
     func performClose(_ s: ServiceInfo) {
+        scanGeneration += 1
+        isScanning = false
         lastScan = .distantPast
         items.removeAll { $0.pid == s.pid && $0.label == s.label }
         popover.contentSize = contentVC.update(allItems: items, activeTab: activeTab)
@@ -2905,14 +4169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func performRename(_ s: ServiceInfo) {
         popover.performClose(nil)
         let alert = NSAlert()
-        alert.messageText = "重命名"
-        alert.informativeText = "保存到「程序名称.txt」"
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = L10n.t("重命名", "Rename")
+        alert.addButton(withTitle: L10n.t("保存", "Save"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
 
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         input.stringValue = s.name
-        input.placeholderString = "输入显示名称"
+        input.placeholderString = L10n.t("输入显示名称", "Enter display name")
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
 
@@ -2925,18 +4188,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let key = Probe.suggestedNicknameKey(for: s)
         Probe.saveNickname(key: key, name: newName)
+        for i in items.indices where items[i].pid == s.pid && items[i].label == s.label {
+            items[i].name = newName
+            items[i].matchedNicknameKey = key.lowercased()
+        }
 
         if let btn = statusItem.button {
-            refreshAndRender(force: true)
+            popover.contentSize = contentVC.update(allItems: items, activeTab: activeTab)
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
+            triggerAsyncScan(force: true)
         }
     }
 
     func performResetName(_ s: ServiceInfo) {
         guard let key = s.matchedNicknameKey else { return }
         Probe.removeNickname(key: key)
-        refreshAndRender(force: true)
+        triggerAsyncScan(force: true)
     }
 
     func performCopyCmd(_ s: ServiceInfo) {

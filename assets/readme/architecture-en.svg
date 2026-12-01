@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-labelledby="title desc">
+  <title id="title">How Vela Works: Native Syscalls, Shell-Boundary Split, Clean Kill</title>
+  <desc id="desc">Three-stage visual architecture: zero-fork native syscalls for live metrics, shell-boundary splitting to isolate AI services while merging app trees, and clean process-tree or launchctl bootout termination.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="100%" stop-color="#111621"/>
+    </linearGradient>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 Z" fill="#FF9500"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 Z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="390" rx="24" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="388.5" rx="23.5" fill="none" stroke="#252D3D" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="48" y="52" fill="#F4F6FA" font-size="28" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif">3-Stage macOS Process Pipeline</text>
+  <text x="1152" y="50" text-anchor="end" fill="#64748B" font-size="18" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SYSCALL → SPLIT → CLEAN KILL</text>
+
+  <!-- STAGE 1: Native Syscalls -->
+  <g id="stage-1" transform="translate(48 80)">
+    <rect width="276" height="270" rx="18" fill="#141923" stroke="#263042" stroke-width="1.5"/>
+    <text x="20" y="38" fill="#38BDF8" font-size="18" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">01</text>
+    <text x="52" y="38" fill="#F4F6FA" font-size="21" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Native Syscalls</text>
+
+    <!-- Syscall chips -->
+    <g transform="translate(20 58)">
+      <rect width="236" height="42" rx="10" fill="#1B2230" stroke="#2B364A" stroke-width="1"/>
+      <circle cx="18" cy="21" r="4.5" fill="#38BDF8"/>
+      <text x="32" y="27" fill="#E2E8F0" font-size="17" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">getifaddrs</text>
+      <text x="222" y="27" text-anchor="end" fill="#38BDF8" font-size="15" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">NET</text>
+    </g>
+
+    <g transform="translate(20 110)">
+      <rect width="236" height="42" rx="10" fill="#1B2230" stroke="#2B364A" stroke-width="1"/>
+      <circle cx="18" cy="21" r="4.5" fill="#FF9500"/>
+      <text x="32" y="27" fill="#E2E8F0" font-size="16" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">host_statistics</text>
+      <text x="222" y="27" text-anchor="end" fill="#FF9500" font-size="15" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">MEM/CPU</text>
+    </g>
+
+    <g transform="translate(20 162)">
+      <rect width="236" height="42" rx="10" fill="#1B2230" stroke="#2B364A" stroke-width="1"/>
+      <circle cx="18" cy="21" r="4.5" fill="#AF52DE"/>
+      <text x="32" y="27" fill="#E2E8F0" font-size="17" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">IOKit</text>
+      <text x="222" y="27" text-anchor="end" fill="#C084FC" font-size="15" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">GPU</text>
+    </g>
+
+    <!-- Bottom pill -->
+    <rect x="20" y="218" width="236" height="34" rx="9" fill="#11241A"/>
+    <text x="138" y="241" text-anchor="middle" fill="#30D158" font-size="17" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">&lt; 0.05% CPU · 0 forks</text>
+  </g>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="330" y1="215" x2="354" y2="215" stroke="#FF9500" stroke-width="2.5"/>
+  <polygon points="354,209 366,215 354,221" fill="#FF9500"/>
+
+  <!-- STAGE 2: Shell Boundary Split (Visual Tree) -->
+  <g id="stage-2" transform="translate(370 80)">
+    <rect width="460" height="270" rx="18" fill="#141923" stroke="#FF9500" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="22" y="38" fill="#FF9500" font-size="18" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">02</text>
+    <text x="54" y="38" fill="#F4F6FA" font-size="21" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Shell Split &amp; Tree Merge</text>
+
+    <!-- Top Branch: IDE -> zsh -/- AI Services -->
+    <g transform="translate(22 66)">
+      <rect x="0" y="14" width="110" height="44" rx="10" fill="#1E2636" stroke="#334155" stroke-width="1.2"/>
+      <text x="55" y="42" text-anchor="middle" fill="#CBD5E1" font-size="17" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Cursor</text>
+
+      <line x1="110" y1="36" x2="140" y2="36" stroke="#64748B" stroke-width="2"/>
+
+      <rect x="140" y="14" width="66" height="44" rx="10" fill="#231D15" stroke="#FF9500" stroke-width="1.5"/>
+      <text x="173" y="42" text-anchor="middle" fill="#FF9500" font-size="18" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">zsh</text>
+
+      <!-- Amber dashed cut line -->
+      <line x1="226" y1="0" x2="226" y2="80" stroke="#FF9500" stroke-width="2.2" stroke-dasharray="5 4"/>
+      <rect x="204" y="82" width="44" height="22" rx="6" fill="#2E1E0B"/>
+      <text x="226" y="98" text-anchor="middle" fill="#FF9500" font-size="13" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">CUT</text>
+
+      <line x1="234" y1="36" x2="256" y2="36" stroke="#FF9500" stroke-width="2.2"/>
+      <polygon points="256,31 266,36 256,41" fill="#FF9500"/>
+
+      <rect x="270" y="2" width="148" height="68" rx="12" fill="#271D10" stroke="#FF9500" stroke-width="1.5"/>
+      <text x="344" y="29" text-anchor="middle" fill="#FBBF24" font-size="18" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Services Tab</text>
+      <text x="344" y="55" text-anchor="middle" fill="#E2E8F0" font-size="15" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">next · mcp · ollama</text>
+    </g>
+
+    <line x1="22" y1="176" x2="438" y2="176" stroke="#222B3B" stroke-width="1"/>
+
+    <!-- Bottom Branch: Chrome + Helpers -> Merged App -->
+    <g transform="translate(22 194)">
+      <rect x="0" y="6" width="110" height="44" rx="10" fill="#1A2636" stroke="#0A84FF" stroke-opacity="0.5" stroke-width="1.2"/>
+      <text x="55" y="34" text-anchor="middle" fill="#E2E8F0" font-size="17" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Chrome</text>
+
+      <text x="125" y="35" text-anchor="middle" fill="#64748B" font-size="20" font-weight="700">+</text>
+
+      <rect x="140" y="6" width="104" height="44" rx="10" fill="#1B2230" stroke="#334155" stroke-width="1.2"/>
+      <text x="192" y="34" text-anchor="middle" fill="#94A3B8" font-size="16" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Helper ×12</text>
+
+      <line x1="246" y1="28" x2="262" y2="28" stroke="#38BDF8" stroke-width="2.2"/>
+      <polygon points="262,23 271,28 262,33" fill="#38BDF8"/>
+
+      <rect x="274" y="2" width="144" height="52" rx="12" fill="#132336" stroke="#0A84FF" stroke-width="1.5"/>
+      <text x="346" y="26" text-anchor="middle" fill="#38BDF8" font-size="18" font-weight="800" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Apps Tab</text>
+      <text x="346" y="46" text-anchor="middle" fill="#CBD5E1" font-size="15" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Full Tree Sum</text>
+    </g>
+  </g>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="836" y1="215" x2="860" y2="215" stroke="#FF9500" stroke-width="2.5"/>
+  <polygon points="860,209 872,215 860,221" fill="#FF9500"/>
+
+  <!-- STAGE 3: Clean Termination -->
+  <g id="stage-3" transform="translate(876 80)">
+    <rect width="276" height="270" rx="18" fill="#141923" stroke="#263042" stroke-width="1.5"/>
+    <text x="20" y="38" fill="#30D158" font-size="18" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">03</text>
+    <text x="52" y="38" fill="#F4F6FA" font-size="21" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Clean Termination</text>
+
+    <!-- Path A: Process tree -->
+    <g transform="translate(20 64)">
+      <rect width="236" height="82" rx="12" fill="#1B2230" stroke="#2B364A" stroke-width="1"/>
+      <text x="16" y="28" fill="#CBD5E1" font-size="18" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">Process Tree</text>
+      <rect x="16" y="42" width="204" height="28" rx="7" fill="#2A161A"/>
+      <text x="118" y="61" text-anchor="middle" fill="#FF6961" font-size="15" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">SIGTERM → 2s → SIGKILL</text>
+    </g>
+
+    <!-- Path B: KeepAlive LaunchAgent -->
+    <g transform="translate(20 164)">
+      <rect width="236" height="82" rx="12" fill="#1B2230" stroke="#2B364A" stroke-width="1"/>
+      <text x="16" y="28" fill="#CBD5E1" font-size="18" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">KeepAlive Daemon</text>
+      <rect x="16" y="42" width="204" height="28" rx="7" fill="#11241A"/>
+      <text x="118" y="61" text-anchor="middle" fill="#30D158" font-size="15" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">launchctl bootout</text>
+    </g>
+  </g>
+</svg>
